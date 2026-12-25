@@ -13,9 +13,13 @@ The qemu tests skip cleanly when qemu-system-aarch64 is not installed.
 
     python -I tests/test_x64_recomp.py
 """
+import contextlib
+import io
 import os
 import shutil
+import struct
 import sys
+import tempfile
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -40,6 +44,52 @@ SCRATCH = 0x47100000  # inside the kernel image's RW RAM window, away from ctx/s
 
 def asm(*hexes):
     return bytes.fromhex("".join(h.replace(" ", "") for h in hexes))
+
+
+def _qword_store(off, val):
+    """mov rax,imm64; mov [rdi+off],rax (rdi already points at SCRATCH)."""
+    return "48b8" + (val & 0xFFFFFFFFFFFFFFFF).to_bytes(8, "little").hex() + "488947" + f"{off:02x}"
+
+
+def _vec_setup(a, b, extra=()):
+    """rdi=SCRATCH; [rdi]=a (16 bytes); [rdi+16]=b; extra = (offset, qword) stores."""
+    parts = ["bf" + SCRATCH.to_bytes(4, "little").hex()]
+    for off, data in ((0, a), (16, b)):
+        v = int.from_bytes(data, "little")
+        parts += [_qword_store(off, v), _qword_store(off + 8, v >> 64)]
+    for off, val in extra:
+        parts.append(_qword_store(off, val))
+    return "".join(parts)
+
+
+def _load_vec(reg, off):
+    """movdqu xmmN,[rdi+off] (off < 128)."""
+    return "f30f6f" + f"{0x47 + (reg << 3):02x}{off:02x}"
+
+
+def _store_vec(reg, off):
+    """movdqu [rdi+off],xmmN (off < 128)."""
+    return "f30f7f" + f"{0x47 + (reg << 3):02x}{off:02x}"
+
+
+def _movd_edi(reg=0):
+    """movd edi,xmmN."""
+    return "660f7e" + f"{0xC7 + (reg << 3):02x}"
+
+
+# fold the 16 bytes at OUT (three XORs + mov edi,eax + ret); _FOLD_OUT stores xmm0 there first
+_FOLD_MEM = "8b4720" + "334724" + "334728" + "33472c" + "89c7" + "c3"
+_FOLD_OUT = _store_vec(0, 0x20) + _FOLD_MEM
+
+
+def _fold128(data):
+    """Expected return value of the folding tail: XOR of the four little-endian dwords."""
+    v = int.from_bytes(data, "little")
+    r = 0
+    for _ in range(4):
+        r ^= v & 0xFFFFFFFF
+        v >>= 32
+    return r
 
 
 class DecodeTests(unittest.TestCase):
@@ -134,6 +184,66 @@ class DecodeTests(unittest.TestCase):
         self.assertEqual(ins.rep, "f2")
         ins = self.one(asm("f3 0f 1e fa"))      # endbr64 (decoded, no crash)
         self.assertEqual(ins.size, 4)
+
+    def test_sse_moves_decode(self):
+        ins = self.one(asm("0f 28 c1"))          # movaps xmm0,xmm1
+        self.assertEqual((ins.mnem, ins.kind), ("movaps", "simd"))
+        self.assertEqual(ins.ops, (("v", 0, 16), ("v", 1, 16)))
+
+        ins = self.one(asm("66 45 0f 6f c1"))    # movdqa xmm8,xmm9 (REX.R + REX.B)
+        self.assertEqual(ins.mnem, "movdqa")
+        self.assertEqual(ins.ops, (("v", 8, 16), ("v", 9, 16)))
+
+        ins = self.one(asm("f3 0f 10 47 10"))    # movss xmm0,[rdi+0x10]
+        self.assertEqual(ins.mnem, "movss")
+        self.assertEqual(ins.ops[0], ("v", 0, 16))
+        m = ins.ops[1][1]
+        self.assertEqual((ins.ops[1][0], m["base"], m["disp"], m["size"]), ("m", 7, 16, 4))
+
+        ins = self.one(asm("66 0f 6e c0"))       # movd xmm0,eax
+        self.assertEqual((ins.mnem, ins.kind, ins.ops),
+                         ("movd", "simd", (("v", 0, 16), ("r", 0, 4))))
+        ins = self.one(asm("66 48 0f 6e c0"))    # movq xmm0,rax
+        self.assertEqual((ins.mnem, ins.ops), ("movq", (("v", 0, 16), ("r", 0, 8))))
+        ins = self.one(asm("f3 0f 7e 4f 10"))    # movq xmm1,[rdi+0x10]
+        self.assertEqual((ins.mnem, ins.ops[0], ins.ops[1][1]["size"]), ("movq", ("v", 1, 16), 8))
+
+    def test_sse_packed_decode(self):
+        ins = self.one(asm("66 0f fe 47 10"))    # paddd xmm0,[rdi+0x10]
+        self.assertEqual((ins.mnem, ins.kind), ("paddd", "simd"))
+        self.assertEqual(ins.ops[0], ("v", 0, 16))
+        self.assertEqual(ins.ops[1][1]["size"], 16)
+
+        ins = self.one(asm("66 0f 72 f0 20"))    # pslld xmm0,32
+        self.assertEqual((ins.mnem, ins.ops), ("pslld", (("v", 0, 16), ("i", 32, 1))))
+        ins = self.one(asm("66 0f 73 d8 04"))    # psrldq xmm0,4
+        self.assertEqual(ins.mnem, "psrldq")
+        ins = self.one(asm("66 0f 70 47 10 1b"))  # pshufd xmm0,[rdi+0x10],0x1b
+        self.assertEqual((ins.mnem, ins.ops[0], ins.ops[2]),
+                         ("pshufd", ("v", 0, 16), ("i", 0x1B, 1)))
+
+        ins = self.one(asm("f3 0f 58 c1"))       # addss xmm0,xmm1
+        self.assertEqual((ins.mnem, ins.ops), ("addss", (("v", 0, 16), ("v", 1, 4))))
+        ins = self.one(asm("66 0f 58 c1"))       # addpd xmm0,xmm1
+        self.assertEqual((ins.mnem, ins.ops), ("addpd", (("v", 0, 16), ("v", 1, 16))))
+
+        # an SSE instruction outside the implemented subset stays the generic hazard
+        ins = self.one(asm("66 0f 60 c1"))       # punpcklbw xmm0,xmm1
+        self.assertEqual((ins.mnem, ins.kind), ("simd", "simd"))
+
+    def test_sse_shift_rex_and_mmx_decode(self):
+        # 0F 71/72/73 ignore REX.R for the opcode extension but REX.B extends the target
+        ins = self.one(asm("66 44 0f 72 f0 01"))  # pslld xmm0,1 (REX.R set)
+        self.assertEqual((ins.mnem, ins.ops), ("pslld", (("v", 0, 16), ("i", 1, 1))))
+        ins = self.one(asm("66 41 0f 72 f0 01"))  # pslld xmm8,1 (REX.B set)
+        self.assertEqual((ins.mnem, ins.ops), ("pslld", (("v", 8, 16), ("i", 1, 1))))
+
+        # no mandatory prefix: MMX movd/movq are outside the subset and stay a generic hazard
+        for hx in ("0f 6e c0", "0f 7e c0"):
+            with self.subTest(hx=hx):
+                ins = self.one(asm(hx))
+                self.assertEqual((ins.mnem, ins.kind), ("simd", "simd"))
+                self.assertEqual(ins.size, 3)
 
 
 def run(code):
@@ -419,6 +529,406 @@ class ExecTests(unittest.TestCase):
             "bf 2a 00 00 00",       # mov edi,42
             "c3"))
         self.assertEqual(r, 42)
+
+    def test_sse_pxor_movd_zero(self):
+        r, _ = run(asm("66 0f ef c0", "66 0f 7e c7", "c3"))
+        self.assertEqual(r, 0)
+
+    def test_sse_movd_gpr_roundtrip(self):
+        r, _ = run(asm("b8 78 56 34 12", "66 0f 6e c0", "66 0f 7e c7", "c3"))
+        self.assertEqual(r, 0x12345678)
+
+    def test_sse_movq_gpr_roundtrip(self):
+        r, _ = run(asm("48 b8 88 77 66 55 44 33 22 11",
+                       "66 48 0f 6e c0", "66 48 0f 7e c7", "c3"))
+        self.assertEqual(r, 0x55667788)
+
+    def test_sse_paddd_register_and_memory(self):
+        a = struct.pack("<4I", 1, 2, 3, 4)
+        b = struct.pack("<4I", 10, 20, 30, 40)
+        expected = _fold128(struct.pack("<4I", 11, 22, 33, 44))
+        for reg_form in (True, False):
+            with self.subTest(reg_form=reg_form):
+                code = _vec_setup(a, b) + _load_vec(0, 0)
+                if reg_form:
+                    code += _load_vec(1, 16) + "660ffec1"          # paddd xmm0,xmm1
+                else:
+                    code += "660ffe4710"                           # paddd xmm0,[rdi+0x10]
+                r, _ = run(asm(code + _FOLD_OUT))
+                self.assertEqual(r, expected)
+
+    def test_sse_paddsb_saturates(self):
+        # 0x7f+1 -> 0x7f; 0x80+0x80 -> 0x80; -1 + -128 -> 0x80; 1+2 -> 3
+        a = bytes([0x7F, 0x80, 0xFF, 0x01]) + bytes(12)
+        b = bytes([0x01, 0x80, 0x80, 0x02]) + bytes(12)
+        code = (_vec_setup(a, b) + _load_vec(0, 0) + _load_vec(1, 16)
+                + "660fecc1" + _movd_edi(0) + "c3")
+        r, _ = run(asm(code))
+        self.assertEqual(r, 0x0380807F)
+
+    def test_sse_pcmpgtd_matches(self):
+        a = struct.pack("<4i", 5, 6, 7, 8)
+        b = struct.pack("<4i", 4, 5, 6, 7)
+        code = (_vec_setup(a, b) + _load_vec(0, 0) + _load_vec(1, 16)
+                + "660f66c1" + _movd_edi(0) + "c3")                 # pcmpgtd xmm0,xmm1
+        r, _ = run(asm(code))
+        self.assertEqual(r, 0xFFFFFFFF)
+
+    def test_sse_pshufd(self):
+        a = struct.pack("<4I", 0x11111111, 0x22222222, 0x33333333, 0x44444444)
+        code = (_vec_setup(a, bytes(16)) + _load_vec(1, 0)
+                + "660f70c11b" + _movd_edi(0) + "c3")                # pshufd xmm0,xmm1,0x1b
+        self.assertEqual(run(asm(code))[0], 0x44444444)
+        code = _vec_setup(a, bytes(16)) + "660f7047004e" + _movd_edi(0) + "c3"
+        self.assertEqual(run(asm(code))[0], 0x33333333)               # memory source, imm 0x4e
+
+    def test_sse_shift_edge_counts(self):
+        a = struct.pack("<4I", 0xFFFFFFFF, 0x80000000, 1, 2)
+        code = (_vec_setup(a, bytes(16)) + _load_vec(0, 0) + "660f72f020"
+                + _movd_edi(0) + "c3")                                # pslld xmm0,32 -> 0
+        self.assertEqual(run(asm(code))[0], 0)
+        code = (_vec_setup(a, bytes(16)) + _load_vec(0, 0) + "660f72e020"
+                + _movd_edi(0) + "c3")                                # psrad xmm0,32 -> sign fill
+        self.assertEqual(run(asm(code))[0], 0xFFFFFFFF)
+
+        b = struct.pack("<4I", 0x11111111, 0x22222222, 0x44444444, 0x88888888)
+        cases = (("660f73d804", (0x22222222, 0x44444444, 0x88888888, 0)),
+                 ("660f73f804", (0, 0x11111111, 0x22222222, 0x44444444)))
+        for op, lanes in cases:
+            with self.subTest(op=op):
+                code = _vec_setup(b, bytes(16)) + _load_vec(0, 0) + op + _FOLD_OUT
+                self.assertEqual(run(asm(code))[0], _fold128(struct.pack("<4I", *lanes)))
+
+    def test_sse_scalar_float_preserves_upper_bits(self):
+        a = struct.pack("<I3I", 0x3FC00000, 0x11111111, 0x22222222, 0x33333333)  # 1.5 + upper
+        b = struct.pack("<I3I", 0x40100000, 0xDEADBEEF, 0xCAFEBABE, 0xFEEDFACE)  # 2.25 + upper
+        after_add = struct.pack("<I3I", 0x40700000, 0x11111111, 0x22222222, 0x33333333)  # 3.75
+        after_movss = struct.pack("<I3I", 0x40100000, 0x11111111, 0x22222222, 0x33333333)
+        cases = [
+            (_vec_setup(a, b) + _load_vec(0, 0) + _load_vec(1, 16) + "f30f58c1", after_add),
+            (_vec_setup(a, b) + _load_vec(0, 0) + "f30f584710", after_add),
+            (_vec_setup(a, b) + _load_vec(0, 0) + _load_vec(1, 16) + "f30f10c1", after_movss),
+            (_vec_setup(a, b) + _load_vec(0, 0) + "f30f104710",
+             struct.pack("<I3I", 0x40100000, 0, 0, 0)),          # movss xmm0,[mem] clears bits 127:32
+        ]
+        for code, vec in cases:
+            with self.subTest(code=code[-8:]):
+                self.assertEqual(run(asm(code + _FOLD_OUT))[0], _fold128(vec))
+
+        ad = struct.pack("<dQ", 1.5, 0x1122334455667788)
+        bd = struct.pack("<d8s", 2.25, b"abcdefgh")
+        code = _vec_setup(ad, bd) + _load_vec(0, 0) + _load_vec(1, 16) + "f20f58c1"
+        self.assertEqual(run(asm(code + _FOLD_OUT))[0],
+                         _fold128(struct.pack("<dQ", 3.75, 0x1122334455667788)))
+
+    def test_sse_packed_float_add(self):
+        a = struct.pack("<4f", 1.5, -2.25, 4.0, 0.5)
+        b = struct.pack("<4f", 2.0, 3.0, 0.25, -4.0)
+        expected = _fold128(struct.pack("<4f", 3.5, 0.75, 4.25, -3.5))
+        for reg_form in (True, False):
+            code = _vec_setup(a, b) + _load_vec(0, 0)
+            code += (_load_vec(1, 16) + "0f58c1") if reg_form else "0f584710"   # addps
+            self.assertEqual(run(asm(code + _FOLD_OUT))[0], expected)
+
+    def test_sse_partial_stores_leave_other_bytes(self):
+        a = bytes(16)
+        b = bytes.fromhex("efcdab8967452301deadbeefcafebabe")
+        lo, hi = 0x0807060504030201, 0x1817161514131211
+        expects = {
+            "f20f114f20": struct.pack("<Q", 0x0123456789ABCDEF) + struct.pack("<Q", hi),  # movsd
+            "f30f114f20": (struct.pack("<I", 0x89ABCDEF) + struct.pack("<I", 0x08070605)
+                          + struct.pack("<Q", hi)),                                     # movss
+        }
+        for op, out_bytes in expects.items():
+            with self.subTest(op=op):
+                code = (_vec_setup(a, b, extra=((0x20, lo), (0x28, hi)))
+                        + _load_vec(1, 16) + op + _FOLD_MEM)
+                self.assertEqual(run(asm(code))[0], _fold128(out_bytes))
+
+    def test_sse_does_not_touch_flags(self):
+        r, _ = run(asm(
+            "f9",                   # stc
+            "66 0f ef c0",          # pxor xmm0,xmm0
+            "72 06",                # jb +6 (must still be taken)
+            "bf 02 00 00 00",
+            "c3",
+            "bf 01 00 00 00",
+            "c3"))
+        self.assertEqual(r, 1)
+
+    def _fold_bin(self, a, b, ophex):
+        code = _vec_setup(a, b) + _load_vec(0, 0) + _load_vec(1, 16) + ophex + _FOLD_OUT
+        return run(asm(code))[0]
+
+    def test_sse_bitwise_golden(self):
+        # 128-bit results from an x86-64 oracle; andn/pandn compute (~dst) & src.
+        a = bytes.fromhex("f0f0f0f00f0f0f0fffff0000aaaa5555")
+        b = bytes.fromhex("ffff0000ff00ff000f0f0f0f5555aaaa")
+        cases = (
+            ("andps", "0f54c1", "f0f000000f000f000f0f000000000000"),
+            ("andpd", "660f54c1", "f0f000000f000f000f0f000000000000"),
+            ("pand", "660fdbc1", "f0f000000f000f000f0f000000000000"),
+            ("andnps", "0f55c1", "0f0f0000f000f00000000f0f5555aaaa"),
+            ("andnpd", "660f55c1", "0f0f0000f000f00000000f0f5555aaaa"),
+            ("pandn", "660fdfc1", "0f0f0000f000f00000000f0f5555aaaa"),
+            ("orps", "0f56c1", "fffff0f0ff0fff0fffff0f0fffffffff"),
+            ("orpd", "660f56c1", "fffff0f0ff0fff0fffff0f0fffffffff"),
+            ("por", "660febc1", "fffff0f0ff0fff0fffff0f0fffffffff"),
+            ("xorps", "0f57c1", "0f0ff0f0f00ff00ff0f00f0fffffffff"),
+            ("xorpd", "660f57c1", "0f0ff0f0f00ff00ff0f00f0fffffffff"),
+            ("pxor", "660fefc1", "0f0ff0f0f00ff00ff0f00f0fffffffff"),
+        )
+        for name, ophex, out in cases:
+            with self.subTest(op=name):
+                self.assertEqual(self._fold_bin(a, b, ophex), _fold128(bytes.fromhex(out)))
+
+    def test_sse_packed_integer_golden(self):
+        # 128-bit results from an x86-64 oracle: wrapping/saturating add/sub, min/max,
+        # average, compares and the sub word/dword/qword emitters.
+        a = bytes.fromhex("00017f80ff10fe55aa33cc0ff0817e40")
+        b = bytes.fromhex("01ff0180017f02aa55cc33f00f7f80c0")
+        cases = (
+            ("paddb", "660ffcc1", "01008000008f00ffffffffffff00fe00"),
+            ("paddw", "660ffdc1", "0100800000900000ffffffffff00fe00"),
+            ("paddd", "660ffec1", "0100810000900000ffffffffff00ff00"),
+            ("paddq", "660fd4c1", "0100810001900000ffffffffff00ff00"),
+            ("psubb", "660ff8c1", "ff027e00fe91fcab5567991fe102fe80"),
+            ("psubw", "660ff9c1", "ff017e00fe91fcab5567991fe102fe7f"),
+            ("psubd", "660ffac1", "ff017d00fe91fbab5567981fe102fe7f"),
+            ("psubq", "660ffbc1", "ff017d00fe91fbab5567981fe002fe7f"),
+            ("paddsb", "660fecc1", "01007f80007f00ffffffffffff00fe00"),
+            ("paddsw", "660fedc1", "01000080ff7f0000ffffffffff00fe00"),
+            ("paddusb", "660fdcc1", "01ff80ffff8ffffffffffffffffffeff"),
+            ("paddusw", "660fddc1", "ffffffff0090ffffffffffffffffffff"),
+            ("psubsb", "660fe8c1", "ff027e00fe91fc7f8067991fe1807f7f"),
+            ("psubsw", "660fe9c1", "ff017e00fe91ff7f5567991f0080fe7f"),
+            ("psubusb", "660fd8c1", "00007e00fe00fc0055009900e1020000"),
+            ("psubusw", "660fd9c1", "00007e000000000000000000e1020000"),
+            ("pminub", "660fdac1", "00010180011002555533330f0f7f7e40"),
+            ("pmaxub", "660fdec1", "01ff7f80ff7ffeaaaaccccf0f08180c0"),
+            ("pminsw", "660feac1", "01ff0180ff1002aa55cc33f0f08180c0"),
+            ("pmaxsw", "660feec1", "00017f80017ffe55aa33cc0f0f7f7e40"),
+            ("pavgb", "660fe0c1", "01804080804880808080808080807f80"),
+            ("pavgw", "660fe3c1", "01804080004800800080008080807f80"),
+            ("pcmpeqb", "660f74c1", "000000ff000000000000000000000000"),
+            ("pcmpeqw", "660f75c1", "00000000000000000000000000000000"),
+            ("pcmpeqd", "660f76c1", "00000000000000000000000000000000"),
+            ("pcmpgtb", "660f64c1", "00ffff00000000ff00ff00ff0000ffff"),
+            ("pcmpgtw", "660f65c1", "ffffffff0000ffffffffffff0000ffff"),
+            ("pcmpgtd", "660f66c1", "ffffffffffffffffffffffffffffffff"),
+        )
+        for name, ophex, out in cases:
+            with self.subTest(op=name):
+                self.assertEqual(self._fold_bin(a, b, ophex), _fold128(bytes.fromhex(out)))
+
+    def test_sse_shift_golden(self):
+        a = bytes.fromhex("817f01ff8040f00faa5533cc0ff07e80")
+        b = bytes(16)
+        cases = (
+            ("psllw3", "660f71f003", "08fc08f80004807f50ad98617880f003"),
+            ("psrlw3", "660f71d003", "f00fe01f1008fe01b50a8619011e0f10"),
+            ("psraw3", "660f71e003", "f00fe0ff1008fe01b50a86f901fe0ff0"),
+            ("pslld5", "660f72f005", "20f02fe0001008fe40b56a86e001de0f"),
+            ("psrld5", "660f72d005", "fc0bf80704827f00ad9a610680f70304"),
+            ("psrad5", "660f72e005", "fc0bf8ff04827f00ad9a61fe80f703fc"),
+            ("psllq1", "660f73f001", "02ff02fe0181e01f54ab66981fe0fd00"),
+            ("psrlq5", "660f73d005", "fc0bf80704827f00ad9a617e80f70304"),
+            ("psraw8", "660f71e008", "7f00ffff40000f005500ccfff0ff80ff"),
+            ("psraw12", "660f71e00c", "0700ffff040000000500fcfffffff8ff"),
+        )
+        for name, ophex, out in cases:
+            with self.subTest(op=name):
+                self.assertEqual(self._fold_bin(a, b, ophex), _fold128(bytes.fromhex(out)))
+
+    def test_sse_shift_rex_r_ignored(self):
+        # 66 44 0f 72 f0 01: REX.R is ignored by the 0F 72 group, so this is pslld xmm0,1
+        a = struct.pack("<4I", 0x80000001, 1, 2, 3)
+        code = _vec_setup(a, bytes(16)) + _load_vec(0, 0) + "66440f72f001" + _FOLD_OUT
+        self.assertEqual(run(asm(code))[0], _fold128(struct.pack("<4I", 2, 2, 4, 6)))
+
+    def test_sse_float_golden(self):
+        # Packed and scalar float/double arithmetic, including sub/div/sqrt and scalar
+        # upper-lane preservation; results from an x86-64 oracle.
+        af = bytes.fromhex("0000c03f000010c0000080400000003f")
+        bf = bytes.fromhex("00000040000040400000803e000080c0")
+        apd = bytes.fromhex("000000000000f83f0000000000001e40")
+        bpd = bytes.fromhex("0000000000000240000000000000e0bf")
+        ass = bytes.fromhex("0000c03f111111112222222233333333")
+        bss = bytes.fromhex("00000040efbeaddebebafecacefaedfe")
+        asd = bytes.fromhex("000000000000f83f8877665544332211")
+        bsd = bytes.fromhex("00000000000002406162636465666768")
+        groups = (
+            ("ps", af, bf, (
+                ("subps", "0f5cc1", "000000bf0000a8c00000704000009040"),
+                ("mulps", "0f59c1", "000040400000d8c00000803f000000c0"),
+                ("divps", "0f5ec1", "0000403f000040bf00008041000000be"),
+            )),
+            ("sqrtps", af, bytes.fromhex("00000040000040400000803e00008040"), (
+                ("sqrtps", "0f51c1", "f304b53fd7b3dd3f0000003f00000040"),
+            )),
+            ("pd", apd, bpd, (
+                ("subpd", "660f5cc1", "000000000000e8bf0000000000002040"),
+                ("mulpd", "660f59c1", "0000000000000b400000000000000ec0"),
+                ("divpd", "660f5ec1", "555555555555e53f0000000000002ec0"),
+            )),
+            ("sqrtpd", apd, bytes.fromhex("0000000000000240000000000000d03f"), (
+                ("sqrtpd", "660f51c1", "000000000000f83f000000000000e03f"),
+            )),
+            ("ss", ass, bss, (
+                ("subss", "f30f5cc1", "000000bf111111112222222233333333"),
+                ("mulss", "f30f59c1", "00004040111111112222222233333333"),
+                ("divss", "f30f5ec1", "0000403f111111112222222233333333"),
+            )),
+            ("sqrtss", ass, bytes.fromhex("00000040aaaaaaaabbbbbbbbcccccccc"), (
+                ("sqrtss", "f30f51c1", "f304b53f111111112222222233333333"),
+            )),
+            ("sd", asd, bsd, (
+                ("subsd", "f20f5cc1", "000000000000e8bf8877665544332211"),
+                ("mulsd", "f20f59c1", "0000000000000b408877665544332211"),
+                ("divsd", "f20f5ec1", "555555555555e53f8877665544332211"),
+            )),
+            ("sqrtsd", asd, bsd, (
+                ("sqrtsd", "f20f51c1", "000000000000f83f8877665544332211"),
+            )),
+        )
+        for name, a, b, cases in groups:
+            for opname, ophex, out in cases:
+                with self.subTest(op=f"{name}:{opname}"):
+                    self.assertEqual(self._fold_bin(a, b, ophex), _fold128(bytes.fromhex(out)))
+
+
+class SseTranslateTests(unittest.TestCase):
+    """Every supported legacy SSE form must translate without an unhandled-insn stub."""
+
+    def one(self, hx):
+        tr = x.translate_function(asm(hx), GUEST_VA)
+        self.assertEqual(tr.stats["unhandled"], [], hx)
+        self.assertEqual(tr.stats["insns"], 1, hx)
+        return tr
+
+    def test_moves_translate(self):
+        for hx in (
+            "0f28c1", "660f6f0424", "f30f6f4c2408", "0f10c1", "660f11c1",
+            "f30f10c1", "f20f10c1", "f30f11c1", "f20f11c1", "f30f114f10", "f20f114f10",
+            "660f6ec0", "660f7ec0", "66480f6ec0", "66480f7ec0", "f30f7ec1",
+            "f30f7e4f10", "660fd6c1", "660fd64f10",
+        ):
+            with self.subTest(hx=hx):
+                self.one(hx)
+
+    def test_logic_and_packed_integer_translate(self):
+        ops = [
+            "0f54c1", "660f55c1", "0f56c1", "660f57c1",
+            "660fdbc1", "660fdfc1", "660febc1", "660fefc1",
+            "660f64c1", "660f65c1", "660f66c1", "660f74c1", "660f75c1", "660f76c1",
+            "660ffcc1", "660ffdc1", "660ffec1", "660fd4c1",
+            "660ff8c1", "660ff9c1", "660ffac1", "660ffbc1",
+            "660fecc1", "660fedc1", "660fdcc1", "660fddc1",
+            "660fe8c1", "660fe9c1", "660fd8c1", "660fd9c1",
+            "660fdac1", "660fdec1", "660feac1", "660feec1", "660fe0c1", "660fe3c1",
+        ]
+        for hx in ops:
+            with self.subTest(hx=hx):
+                self.one(hx)
+
+    def test_float_and_shuffle_translate(self):
+        ops = [
+            "0f58c1", "660f58c1", "f30f58c1", "f20f58c1",
+            "0f5cc1", "660f5cc1", "f30f5cc1", "f20f5cc1",
+            "0f59c1", "660f59c1", "f30f59c1", "f20f59c1",
+            "0f5ec1", "660f5ec1", "f30f5ec1", "f20f5ec1",
+            "0f51c1", "660f51c1", "f30f51c1", "f20f51c1",
+            "660f70c11b", "660f704710e4",
+        ]
+        for hx in ops:
+            with self.subTest(hx=hx):
+                self.one(hx)
+
+    def test_shift_forms_translate(self):
+        for hx in (
+            "660f71f001", "660f71d001", "660f71e001",
+            "660f72f001", "660f72d001", "660f72e001",
+            "660f73f001", "660f73d001", "660f73f801", "660f73d801",
+            "660f72f000", "660f72f0ff", "660f73d8ff",
+            "66440f72f001", "66410f72f001",
+        ):
+            with self.subTest(hx=hx):
+                self.one(hx)
+
+    def test_unsupported_sse_stays_unhandled(self):
+        # punpcklbw and no-prefix MMX movd/movq are outside the subset: generic hazards, no crash
+        for hx in ("66 0f 60 c1", "0f 6e c0", "0f 7e c0"):
+            with self.subTest(hx=hx):
+                tr = x.translate_function(asm(hx), GUEST_VA)
+                self.assertEqual(tr.stats["insns"], 0)
+                self.assertEqual(len(tr.stats["unhandled"]), 1)
+                self.assertIn("simd", tr.stats["unhandled"][0])
+
+
+class CliTests(unittest.TestCase):
+    """The raw-byte-file CLI entry points (fixtures are hand-assembled, no game data)."""
+
+    def _write(self, directory, name, code):
+        path = os.path.join(directory, name)
+        with open(path, "wb") as f:
+            f.write(code)
+        return path
+
+    def test_disasm(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = self._write(d, "f.bin", asm("31 c0 c3"))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = x.main(["--disasm", path])
+        self.assertEqual(rc, 0)
+        text = out.getvalue()
+        self.assertIn("xor", text)
+        self.assertIn("ret", text)
+
+    def test_emit_kernel(self):
+        code = asm("66 0f ef c0 66 0f 7e c7 c3")     # pxor xmm0,xmm0; movd edi,xmm0; ret
+        with tempfile.TemporaryDirectory() as d:
+            src = self._write(d, "f.bin", code)
+            dst = os.path.join(d, "kernel.bin")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = x.main(["--emit-kernel", src, "--out", dst])
+            self.assertEqual(rc, 0)
+            self.assertIn("3 translated, 0 unhandled", out.getvalue())
+            self.assertGreater(os.path.getsize(dst), len(code))
+
+    def test_emit_kernel_requires_out(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = self._write(d, "f.bin", asm("c3"))
+            with contextlib.redirect_stderr(io.StringIO()) as err, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as cm:
+                    x.main(["--emit-kernel", src])
+        self.assertEqual(cm.exception.code, 2)
+        self.assertIn("--out", err.getvalue())
+
+    def test_emit_kernel_unhandled_is_exit_1(self):
+        code = asm("66 0f 60 c1 c3")                # punpcklbw (outside the subset); ret
+        with tempfile.TemporaryDirectory() as d:
+            src = self._write(d, "f.bin", code)
+            dst = os.path.join(d, "kernel.bin")
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                rc = x.main(["--emit-kernel", src, "--out", dst])
+            self.assertEqual(rc, 1)
+            self.assertIn("unhandled", out.getvalue() + err.getvalue())
+            self.assertTrue(os.path.exists(dst))
+
+    @unittest.skipUnless(HAS_QEMU, "qemu-system-aarch64 not installed")
+    def test_run_prints_result(self):
+        code = asm("b8 78 56 34 12 66 0f 6e c0 66 0f 7e c7 c3")
+        with tempfile.TemporaryDirectory() as d:
+            src = self._write(d, "f.bin", code)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = x.main(["--run", src])
+        self.assertEqual(rc, 0)
+        self.assertIn("R=12345678", out.getvalue())
 
 
 if __name__ == "__main__":

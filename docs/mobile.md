@@ -26,13 +26,14 @@ of the x86-64 → arm64 groundwork.
 
 | Piece | Where | State |
 |---|---|---|
-| x86-64 decoder | `tools/x64_recomp.py` `disasm`/`decode_one` | prefixes/REX, ModRM+SIB, RIP-relative and moffs addressing, hi8 regs (`ah`/`ch`/`dh`/`bh`), `Iv`/`Iz`/`J` immediates incl. imm64, groups 1–5/8/15/1A/11, VEX stubs |
-| arm64 assembler | `tools/x64_recomp.py` `Asm` | integer/logical/bitfield/shift/multiply/load-store/branch/system encoders, label fixups, `li()` with `pad4` for self-referential constant materialization |
-| Translator | `tools/x64_recomp.py` `FunctionTranslator` | linear-sweep over decoded insns; lazy flag analysis picks arm-NZCV when one producer covers a consumer, else materializes canonical x86 EFLAGS in the ctx block; unsupported insns emit `brk` and land in `stats["unhandled"]` |
+| x86-64 decoder | `tools/x64_recomp.py` `disasm`/`decode_one` | prefixes/REX, ModRM+SIB, RIP-relative and moffs addressing, hi8 regs (`ah`/`ch`/`dh`/`bh`), `Iv`/`Iz`/`J` immediates incl. imm64, groups 1–5/8/15/1A/11, legacy SSE/SSE2 subset (below), VEX/EVEX stubs |
+| arm64 assembler | `tools/x64_recomp.py` `Asm` | integer/logical/bitfield/shift/multiply/load-store/branch/system encoders, label fixups, `li()` with `pad4` for self-referential constant materialization; NEON encoders for vector/scalar FP arithmetic, logic, packed integer, shifts, lane insert/extract, `ext` and `tbl` |
+| Translator | `tools/x64_recomp.py` `FunctionTranslator` | linear-sweep over decoded insns; lazy flag analysis picks arm-NZCV when one producer covers a consumer, else materializes canonical x86 EFLAGS in the ctx block; unsupported insns (including SIMD outside the SSE subset) emit `brk` and land in `stats["unhandled"]` |
 | Dispatch runtime | `tools/x64_recomp.py` `emit_rt` | `rt_dispatch` (guest pc → host pc through a generated table), `rt_mkflags` (NZCV+operands → canonical x86 EFLAGS; preserves NZCV), `rt_print` (semihosting result output) |
 | Verification | `tools/x64_recomp.py` `build_test_kernel`/`run_kernel` | flat kernel image → `qemu-system-aarch64 -M virt -cpu cortex-a53 -kernel -semihosting`; guest `ret` off the sentinel stack exits and prints `R=xxxxxxxx` (guest edi) |
+| CLI | `tools/x64_recomp.py` `main` | raw x86-64 function file → `--disasm FILE` (decode listing), `--emit-kernel FILE --out OUT` (flat aarch64 kernel image; exit 1 if any insn is unhandled), `--run FILE` (translate and execute under qemu, prints `R=<guest edi>`); `--base VA` overrides the guest base |
 | PE census | `tools/recomp_census.py` | walks every `.pdata` function, decodes + translates it, reports coverage %, hazard mnemonics, indirect control flow, unwind-info flags |
-| Tests | `tests/test_x64_recomp.py`, `tests/test_recomp_census.py` | hand-built byte fixtures only; exec tests skip when qemu is absent |
+| Tests | `tests/test_x64_recomp.py`, `tests/test_recomp_census.py` | hand-built byte fixtures only; includes SSE decode/translate/exec fixtures; exec tests skip when qemu is absent |
 
 ### Translator contract (as implemented)
 
@@ -47,6 +48,32 @@ of the x86-64 → arm64 groundwork.
   NZCV from the x86 word; `rt_mkflags` restores NZCV before returning so calls can't clobber it.
 - Control flow: direct branches/calls become arm `b`; `ret`, `jmp/call reg` and unknown targets
   load the guest pc into `x16` and go through `rt_dispatch`; guest pc 0 is the exit sentinel.
+- SIMD: guest `xmm0`–`xmm15` → host `v16`–`v31`; `v0`/`v1` are scratch. Legacy SSE instructions do
+  not write EFLAGS. Memory operands use unaligned host loads/stores. Scalar arithmetic (`*ss`/`*sd`)
+  and register-to-register `movss`/`movsd` write only the low lane, preserving bits 127:32|64;
+  memory-source `movss`/`movsd` loads and `movq xmm,xmm` zero the upper bits as on x86.
+
+### Legacy SSE/SSE2 subset (implemented)
+
+No VEX/EVEX. Every listed `VW` form accepts an xmm or an unaligned m128 source.
+
+- Moves: `movups/movupd/movaps/movapd/movdqa/movdqu` loads and stores; `movss/movsd`
+  (xmm↔xmm, xmm←m32/m64, m32/m64←xmm); `movd/movq` between xmm and r/m32/64;
+  `movq xmm,xmm` and `movq xmm,m64`.
+- Bitwise: `andps/andpd/pand`, `andnps/andnpd/pandn`, `orps/orpd/por`, `xorps/xorpd/pxor`.
+- Packed integer: `paddb/w/d/q`, `psubb/w/d/q`; saturating `paddsb/w`, `paddusb/w`,
+  `psubsb/w`, `psubusb/w`; `pminub/pmaxub/pminsw/pmaxsw`; `pavgb/pavgw`; compares
+  `pcmpeqb/w/d`, `pcmpgtb/w/d`.
+- Shifts (immediate count): `psllw/d/q`, `psrlw/d/q`, `psraw/d`, `pslldq/psrldq`;
+  counts ≥ the lane width produce zero (or sign fill for `psrad`/`psraw`).
+- Float: `addps/pd/ss/sd`, `subps/pd/ss/sd`, `mulps/pd/ss/sd`, `divps/pd/ss/sd`,
+  `sqrtps/pd/ss/sd`.
+- Shuffle: `pshufd` with register or memory source and imm8.
+
+Details: `0F 71/72/73` ignore REX.R for the group opcode extension as x86 does (REX.B still
+selects `xmm8`–`xmm15`). The no-prefix MMX forms of `movd`/`movq` (`0F 6E`/`0F 7E`) stay a
+generic `simd` hazard. A raw function file for the CLI is just the x86-64 bytes of one
+function ending in `ret`; nothing in the repository contains game code.
 
 ## Status and honest limits
 
@@ -54,10 +81,20 @@ of the x86-64 → arm64 groundwork.
   unsigned branches, `setcc`/`cmov`, `adc`/`sbb` carry chains, shifts with CF, `movsx`, high-byte
   regs, `call`/`ret`/`leave`/`pushf`/`popf`, `rep movsb`, `repne scasb`, moffs/LEA memory
   addressing, and indirect jumps through the pc table — all hand-assembled, no game bytes.
+- Hand-written SSE fixtures also run end-to-end under qemu: the moves, bitwise ops, packed integer
+  arithmetic/compares, immediate shifts, `pshufd`, packed/scalar float arithmetic, upper-lane
+  preservation and partial stores listed above — all hand-assembled, no game bytes.
+- Known SSE limits: no MXCSR model (rounding mode, flush-to-zero/denormals, exception masks); FP
+  arithmetic assumes the arm FPCR round-to-nearest-even default. x86's indefinite NaN
+  (`0xFFC00000`/`0xFFF8000000000000`, e.g. from `sqrtps` of a negative lane) and NaN payload/sign
+  selection are not reproduced, so NaN results can differ in sign or payload. Alignment checks are
+  not modeled: `movaps`/`movdqa` accept unaligned addresses instead of raising #GP. XMM state
+  across calls to external C/runtime helpers is not wired yet.
 - Not covered yet (each is an `unhandled` entry at translate time, not silent wrongness): SIMD/SSE
-  beyond decode, x87, `rcl`/`rcr`, `std` (DF=1), system/privileged insns, `int`/`syscall`, far
-  transfers. Real binaries are x87/SIMD-heavy, so coverage on the engine image will be far below
-  the fixture suite until those lands — `recomp_census.py` is the tool that will measure it.
+  outside the subset above (VEX/AVX, conversions, unpack/shuffle, integer multiply, SSE3/SSSE3/SSE4,
+  MMX), x87, `rcl`/`rcr`, `std` (DF=1), system/privileged insns, `int`/`syscall`, far transfers.
+  Real binaries are x87/SIMD-heavy, so coverage on the engine image will be far below the fixture
+  suite until those land — `recomp_census.py` is the tool that will measure it.
 - The engine image itself is still not in the repository (the exe obtained so far is a packaging
   probe — `docs/boot.md`), so nothing here has run against real code. First real milestone is the
   census over a genuine PE, then a same-behaviour run of a real function under qemu against a
@@ -66,7 +103,8 @@ of the x86-64 → arm64 groundwork.
 ## Next steps
 
 1. `recomp_census.py` on the real image: instruction histogram, coverage %, hazard list.
-2. SIMD/SSE emitters (the largest hazard class on any modern binary), then `std`/RCL-RCR.
+2. Broaden SIMD beyond the legacy SSE/SSE2 subset: unpack/shuffle/convert/multiply, SSSE3/SSE4,
+   then VEX/AVX; also `std`/RCL-RCR.
 3. SEH story: translate `.xdata` prologue ops or run translated code inside a frame the host
    unwinder can walk — needed before C++ `throw` works.
 4. arm64 userland runner (Mach-O + `mmap` JIT-free) to replace the qemu harness on Apple silicon.

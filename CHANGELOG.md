@@ -2,6 +2,42 @@
 
 What Project ReCity has changed, newest first. The state of every subsystem is in [ROADMAP.md](ROADMAP.md).
 
+## 2026-12-25 — site: the Vice Recomp landing page
+
+- `docs/index.html` is a self-contained GitHub Pages landing page for the arm64 recompiler, named **Vice Recomp**:
+  an animated neon "Night Drive" theme with a "Dayglow" light alternate, a synthwave hero scene, feature cards,
+  a four-stage pipeline tour, a recorded CLI demo built from the hand-made test fixtures, an honest roadmap and
+  FAQ, and ten built-in trophies that unlock as the page is used and persist in `localStorage`. Animations follow
+  the system reduced-motion setting, and a header button can turn them on or off. Assets are local
+  (`docs/assets/site.css`, `site.js`, `favicon.svg`); `docs/.nojekyll` keeps Pages from running Jekyll.
+- Publishing needs no build: push the repository and set Settings → Pages → Source to **Deploy from a branch**,
+  branch `main`, folder `/docs`. The page contains no game data.
+
+## 2026-12-25 — arm64 recompiler: legacy SSE/SSE2 subset
+
+- `tools/x64_recomp.py` now decodes and translates legacy (non-VEX) SSE/SSE2 instructions to NEON for the
+  arm64 static recompiler. Guest `xmm0`–`xmm15` map to host `v16`–`v31` (`v0`/`v1` scratch); EFLAGS are
+  untouched.
+- Supported: 16-byte and scalar moves (`movups/movupd/movaps/movapd/movdqa/movdqu/movss/movsd/movd/movq`),
+  bitwise ops, packed integer add/sub (wrapping and saturating), min/max, average, compares, immediate
+  shifts (`psll*`/`psrl*`/`psra*`, `pslldq`/`psrldq`), packed/scalar `add/sub/mul/div/sqrt`, and `pshufd`.
+  Scalar arithmetic and register `movss`/`movsd` preserve the upper lanes; memory loads and `movq xmm,xmm`
+  zero them as on x86.
+- Unsupported SIMD (VEX/AVX, conversions, unpack/shuffle, integer multiply, SSE3/SSSE3/SSE4, MMX) still
+  decodes as a generic hazard and translates to `brk` + `stats["unhandled"]`. The shift group
+  `0F 71/72/73` ignores REX.R for the opcode extension as x86 does; the MMX forms of `movd`/`movq`
+  (no mandatory prefix) stay hazards.
+- New CLI on the same file works on a raw x86-64 function byte file (no game data): `--disasm FILE`,
+  `--emit-kernel FILE --out OUT` (flat aarch64 kernel image; exit 1 if any instruction is unhandled),
+  and `--run FILE` (translate and run under qemu-system-aarch64, print `R=<guest edi>`).
+- Limits: no MXCSR/rounding/denormal model, no alignment faults, x86 indefinite-NaN and NaN payload/sign
+  selection are not reproduced (NaN results can differ in sign or payload), and XMM state across calls to
+  external helpers is not wired. See `docs/mobile.md`.
+- Tests: new tests in `tests/test_x64_recomp.py` cover decode (including REX.R shifts and no-prefix MMX
+  hazards), translation coverage for every supported form, hand-built x86-64 execution fixtures for
+  integer, float, shift, shuffle, move and flag-preservation cases, oracle-derived 128-bit golden
+  results for the bitwise, packed integer, shift and float emitters, and the CLI entry points.
+
 ## 2026-12-14 — Release v2026.12.14, VIctory removed
 
 - `ports/victory` (VIctory) and `ports/victory-nvidia` (the NVIDIA patches for it) are removed, with every mention of

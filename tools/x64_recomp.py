@@ -27,6 +27,8 @@ Standard library only; runs under `python -I` like the other tools.
 
 CLI:
     python -I tools/x64_recomp.py --disasm <file.bin> [--base VA]
+    python -I tools/x64_recomp.py --emit-kernel <file.bin> --out <kernel.bin> [--base VA]
+    python -I tools/x64_recomp.py --run <file.bin> [--base VA]   (needs qemu-system-aarch64)
 """
 from __future__ import annotations
 
@@ -194,10 +196,87 @@ for _op in _OF_SIMD_NORM:
     OF.setdefault(_op, ("simd", "V W"))
 for _op in _OF_SIMD_IMM8:
     OF[_op] = ("simd", "V W Ib")
-OF[0x6E] = ("movd", "V Ed")
-OF[0x7E] = ("movd", "Ed V")
+OF[0x6E] = ("simd", "V W")   # no mandatory prefix: MMX movd, kept as a generic SIMD hazard
+OF[0x7E] = ("simd", "V W")
 
 _VEX_IMM8_MAP1 = {0x70, 0x71, 0x72, 0x73, 0xC2, 0xC4, 0xC5, 0xC6}
+
+# Legacy SSE/SSE2 subset (no VEX/EVEX). Key is (secondary opcode, mandatory prefix), where
+# F3/F2 take precedence over 66. Only instructions the translator implements are listed;
+# every other 0F opcode stays the generic "simd" hazard.
+# Forms: VW/WV = xmm, xmm/m128 (dst,src or dst,src); SS/SD = xmm, xmm/m32|m64;
+# ST/DT = xmm/m32|m64, xmm; VD/DV/VQ/QV = xmm and r/m32|64; VW64/WV64 = xmm, xmm/m64;
+# VWI = xmm, xmm/m128, imm8; VSHI = shift group (xmm, imm8).
+_SSE_FORMS = {
+    (0x10, ""): ("movups", "VW"), (0x10, "66"): ("movupd", "VW"),
+    (0x10, "f3"): ("movss", "SS"), (0x10, "f2"): ("movsd", "SD"),
+    (0x11, ""): ("movups", "WV"), (0x11, "66"): ("movupd", "WV"),
+    (0x11, "f3"): ("movss", "ST"), (0x11, "f2"): ("movsd", "DT"),
+    (0x28, ""): ("movaps", "VW"), (0x28, "66"): ("movapd", "VW"),
+    (0x29, ""): ("movaps", "WV"), (0x29, "66"): ("movapd", "WV"),
+    (0x6F, "66"): ("movdqa", "VW"), (0x6F, "f3"): ("movdqu", "VW"),
+    (0x7F, "66"): ("movdqa", "WV"), (0x7F, "f3"): ("movdqu", "WV"),
+    (0xD6, "66"): ("movq", "WV64"),
+    (0x70, "66"): ("pshufd", "VWI"),
+    (0x54, ""): ("andps", "VW"), (0x54, "66"): ("andpd", "VW"),
+    (0x55, ""): ("andnps", "VW"), (0x55, "66"): ("andnpd", "VW"),
+    (0x56, ""): ("orps", "VW"), (0x56, "66"): ("orpd", "VW"),
+    (0x57, ""): ("xorps", "VW"), (0x57, "66"): ("xorpd", "VW"),
+    (0xDB, "66"): ("pand", "VW"), (0xDF, "66"): ("pandn", "VW"),
+    (0xEB, "66"): ("por", "VW"), (0xEF, "66"): ("pxor", "VW"),
+    (0x64, "66"): ("pcmpgtb", "VW"), (0x65, "66"): ("pcmpgtw", "VW"),
+    (0x66, "66"): ("pcmpgtd", "VW"),
+    (0x74, "66"): ("pcmpeqb", "VW"), (0x75, "66"): ("pcmpeqw", "VW"),
+    (0x76, "66"): ("pcmpeqd", "VW"),
+    (0xFC, "66"): ("paddb", "VW"), (0xFD, "66"): ("paddw", "VW"),
+    (0xFE, "66"): ("paddd", "VW"), (0xD4, "66"): ("paddq", "VW"),
+    (0xF8, "66"): ("psubb", "VW"), (0xF9, "66"): ("psubw", "VW"),
+    (0xFA, "66"): ("psubd", "VW"), (0xFB, "66"): ("psubq", "VW"),
+    (0xEC, "66"): ("paddsb", "VW"), (0xED, "66"): ("paddsw", "VW"),
+    (0xDC, "66"): ("paddusb", "VW"), (0xDD, "66"): ("paddusw", "VW"),
+    (0xE8, "66"): ("psubsb", "VW"), (0xE9, "66"): ("psubsw", "VW"),
+    (0xD8, "66"): ("psubusb", "VW"), (0xD9, "66"): ("psubusw", "VW"),
+    (0xDA, "66"): ("pminub", "VW"), (0xDE, "66"): ("pmaxub", "VW"),
+    (0xEA, "66"): ("pminsw", "VW"), (0xEE, "66"): ("pmaxsw", "VW"),
+    (0xE0, "66"): ("pavgb", "VW"), (0xE3, "66"): ("pavgw", "VW"),
+}
+for _op, _stem in ((0x58, "add"), (0x5C, "sub"), (0x59, "mul"), (0x5E, "div")):
+    _SSE_FORMS[(_op, "")] = (_stem + "ps", "VW")
+    _SSE_FORMS[(_op, "66")] = (_stem + "pd", "VW")
+    _SSE_FORMS[(_op, "f3")] = (_stem + "ss", "SS")
+    _SSE_FORMS[(_op, "f2")] = (_stem + "sd", "SD")
+_SSE_FORMS[(0x51, "")] = ("sqrtps", "VW")
+_SSE_FORMS[(0x51, "66")] = ("sqrtpd", "VW")
+_SSE_FORMS[(0x51, "f3")] = ("sqrtss", "SS")
+_SSE_FORMS[(0x51, "f2")] = ("sqrtsd", "SD")
+
+# 66 0F 71/72/73 group shifts: ModRM.reg selects the operation; ModRM.rm is the xmm destination.
+_SSE_SHIFT_GROUP = {
+    0x71: {2: "psrlw", 4: "psraw", 6: "psllw"},
+    0x72: {2: "psrld", 4: "psrad", 6: "pslld"},
+    0x73: {2: "psrlq", 3: "psrldq", 6: "psllq", 7: "pslldq"},
+}
+SIMD_LEGACY_MNEMONICS = frozenset(
+    [m for m, _ in _SSE_FORMS.values()] + ["movd", "movq"]
+    + [m for g in _SSE_SHIFT_GROUP.values() for m in g.values()])
+
+
+def _sse_prefix(opsize, rep):
+    if rep == "f3":
+        return "f3"
+    if rep == "f2":
+        return "f2"
+    return "66" if opsize else ""
+
+
+def _legacy_sse_spec(op, pfx, rexw):
+    if op == 0x6E and pfx == "66":
+        return ("movq", "VQ") if rexw else ("movd", "VD")
+    if op == 0x7E and pfx == "66":
+        return ("movq", "QV") if rexw else ("movd", "DV")
+    if op == 0x7E and pfx == "f3":
+        return ("movq", "VW64")
+    return _SSE_FORMS.get((op, pfx))
 
 
 class Insn:
@@ -230,6 +309,8 @@ class Insn:
 
 
 def _fmt_op(o):
+    if o[0] == "v":
+        return f"xmm{o[1]}"
     if o[0] == "r":
         name = REG_NAMES[o[1]] + (".hi8" if len(o) > 3 and o[3] else "")
         return f"{name}/{o[2]}"
@@ -386,6 +467,9 @@ def _finish(buf, pos, end, ins, start, mnem, opspec, state, addr, opcode_byte):
 
 
 def _classify(ins, mnem, cc_index, state):
+    if mnem in SIMD_LEGACY_MNEMONICS:
+        ins.kind = "simd"
+        return
     cc = cc_index
     if mnem == "jcc":
         ins.kind, ins.cc = "branch", CC_NAMES[cc]
@@ -424,7 +508,7 @@ def _classify(ins, mnem, cc_index, state):
     elif mnem in ("imul", "mul", "div", "idiv"):
         ins.kind = "mul"
         ins.flags_w = FLAG_WRITERS.get(mnem, "")
-    elif mnem in ("mov", "movzx", "movsx", "movsxd", "movnti", "movd"):
+    elif mnem in ("mov", "movzx", "movsx", "movsxd", "movnti"):
         ins.kind = "mov"
     elif mnem == "lea":
         ins.kind = "lea"
@@ -586,6 +670,14 @@ def decode_one(buf, pos, end, addr):
             pos += 1
             spec = ("simd", "V W Ib")
         else:
+            pfx = _sse_prefix(opsize, rep)
+            if op in _SSE_SHIFT_GROUP and pfx == "66":
+                return _finish_simd(buf, pos, end, ins, start, "pshift", "VSHI",
+                                    state, addr, opcode_byte)
+            sse = _legacy_sse_spec(op, pfx, rexw)
+            if sse is not None:
+                return _finish_simd(buf, pos, end, ins, start, sse[0], sse[1],
+                                    state, addr, opcode_byte)
             spec = OF.get(op)
             if spec is None:
                 ins.unknown, ins.mnem = True, f"op0f_{op:02x}"
@@ -614,6 +706,69 @@ def decode_one(buf, pos, end, addr):
         ins.size = pos - start
         return ins
     return _finish(buf, pos, end, ins, start, mnem, opspec, state, addr, opcode_byte)
+
+
+def _finish_simd(buf, pos, end, ins, start, mnem, form, state, addr, opcode_byte):
+    """Parse one legacy SSE/SSE2 instruction after its 0F opcode."""
+    reg_field, rm_make, pos, mod = _modrm(buf, pos, end, state["rexr"], state["rexx"],
+                                          state["rexb"], state["has_rex"])
+
+    def vreg(n, size=16):
+        return ("v", n, size)
+
+    def wreg(size):
+        op = rm_make(size)
+        if op[0] == "r":
+            return ("v", op[1], size)
+        return op
+
+    if form == "VSHI":
+        table = _SSE_SHIFT_GROUP[opcode_byte]
+        reg7 = reg_field & 7        # REX.R is ignored for 0F 71/72/73 opcode extensions
+        if mod == 3 and reg7 in table:
+            mnem = table[reg7]
+        else:
+            mnem = "simd"           # invalid group extension: keep it as an unhandled hazard
+        ops = [wreg(16)]
+        imm, pos = _read_imm(buf, pos, end, 1, signed=False)
+        ops.append(("i", imm, 1))
+    elif form == "VW":
+        ops = [vreg(reg_field), wreg(16)]
+    elif form == "WV":
+        ops = [wreg(16), vreg(reg_field)]
+    elif form == "SS":
+        ops = [vreg(reg_field), wreg(4)]
+    elif form == "SD":
+        ops = [vreg(reg_field), wreg(8)]
+    elif form == "ST":
+        ops = [wreg(4), vreg(reg_field)]
+    elif form == "DT":
+        ops = [wreg(8), vreg(reg_field)]
+    elif form == "VD":
+        ops = [vreg(reg_field), rm_make(4)]
+    elif form == "DV":
+        ops = [rm_make(4), vreg(reg_field)]
+    elif form == "VQ":
+        ops = [vreg(reg_field), rm_make(8)]
+    elif form == "QV":
+        ops = [rm_make(8), vreg(reg_field)]
+    elif form == "VW64":
+        ops = [vreg(reg_field), wreg(8)]
+    elif form == "WV64":
+        ops = [wreg(8), vreg(reg_field)]
+    elif form == "VWI":
+        imm, pos = _read_imm(buf, pos, end, 1, signed=False)
+        ops = [vreg(reg_field), wreg(16), ("i", imm, 1)]
+    else:
+        raise DecodeError(f"bad SSE form {form}")
+    ins.mnem = mnem
+    ins.ops = tuple(ops)
+    ins.size = pos - start
+    for o in ins.ops:
+        if o[0] == "m" and o[1]["rip"]:
+            o[1]["abs"] = ins.addr + ins.size + o[1]["disp"]
+    _classify(ins, mnem, 0, state)
+    return ins
 
 
 def _finish_group(buf, pos, end, ins, start, group, opspec, state, addr, opcode_byte):
@@ -734,6 +889,8 @@ INV_COND = {v: k for k, v in COND.items()}
 INV = {"eq": "ne", "ne": "eq", "cs": "cc", "cc": "cs", "mi": "pl", "pl": "mi",
        "vs": "vc", "vc": "vs", "hi": "ls", "ls": "hi", "ge": "lt", "lt": "ge",
        "gt": "le", "le": "gt", "al": "al"}
+NEON_SHAPE = {"16b": 0, "8h": 1, "4s": 2, "2d": 3}
+NEON_ESIZE = {"16b": 8, "8h": 16, "4s": 32, "2d": 64}
 
 
 def _bitmask_imm(value, width):
@@ -1136,6 +1293,166 @@ class Asm:
     def rev(self, rd, rn, sf=1):
         self.emit((0xDAC00C00 if sf else 0x5AC00800) | rn << 5 | rd)
 
+    # SIMD / floating point (128-bit vector registers v0-v31; size is bytes: 4, 8 or 16)
+    def ldr_v(self, rt, rn, off=0, size=16):
+        base = {4: 0xBD400000, 8: 0xFD400000, 16: 0x3DC00000}[size]
+        assert 0 <= off < 4096 * size and off % size == 0
+        self.emit(base | (off // size) << 10 | rn << 5 | rt)
+
+    def str_v(self, rt, rn, off=0, size=16):
+        base = {4: 0xBD000000, 8: 0xFD000000, 16: 0x3D800000}[size]
+        assert 0 <= off < 4096 * size and off % size == 0
+        self.emit(base | (off // size) << 10 | rn << 5 | rt)
+
+    def _neon_three(self, base, rd, rn, rm, shape):
+        self.emit(base | NEON_SHAPE[shape] << 22 | rm << 16 | rn << 5 | rd)
+
+    def neon_add(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E208400, rd, rn, rm, shape)
+
+    def neon_sub(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E208400, rd, rn, rm, shape)
+
+    def neon_sqadd(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E200C00, rd, rn, rm, shape)
+
+    def neon_uqadd(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E200C00, rd, rn, rm, shape)
+
+    def neon_sqsub(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E202C00, rd, rn, rm, shape)
+
+    def neon_uqsub(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E202C00, rd, rn, rm, shape)
+
+    def neon_cmeq(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E208C00, rd, rn, rm, shape)
+
+    def neon_cmgt(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E203400, rd, rn, rm, shape)
+
+    def neon_umin(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E206C00, rd, rn, rm, shape)
+
+    def neon_umax(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E206400, rd, rn, rm, shape)
+
+    def neon_smin(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E206C00, rd, rn, rm, shape)
+
+    def neon_smax(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E206400, rd, rn, rm, shape)
+
+    def neon_urhadd(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E201400, rd, rn, rm, shape)
+
+    def neon_and(self, rd, rn, rm):
+        self.emit(0x4E201C00 | rm << 16 | rn << 5 | rd)
+
+    def neon_bic(self, rd, rn, rm):
+        self.emit(0x4E601C00 | rm << 16 | rn << 5 | rd)
+
+    def neon_orr(self, rd, rn, rm):
+        self.emit(0x4EA01C00 | rm << 16 | rn << 5 | rd)
+
+    def neon_eor(self, rd, rn, rm):
+        self.emit(0x6E201C00 | rm << 16 | rn << 5 | rd)
+
+    def neon_mov(self, rd, rn):
+        self.neon_orr(rd, rn, rn)
+
+    def _fp_v(self, base, rd, rn, rm, dbl):
+        self.emit(base | (0x400000 if dbl else 0) | rm << 16 | rn << 5 | rd)
+
+    def fadd_v(self, rd, rn, rm, dbl=False):
+        self._fp_v(0x4E20D400, rd, rn, rm, dbl)
+
+    def fsub_v(self, rd, rn, rm, dbl=False):
+        self._fp_v(0x4EA0D400, rd, rn, rm, dbl)
+
+    def fmul_v(self, rd, rn, rm, dbl=False):
+        self._fp_v(0x6E20DC00, rd, rn, rm, dbl)
+
+    def fdiv_v(self, rd, rn, rm, dbl=False):
+        self._fp_v(0x6E20FC00, rd, rn, rm, dbl)
+
+    def fsqrt_v(self, rd, rn, dbl=False):
+        self.emit((0x6EE1F800 if dbl else 0x6EA1F800) | rn << 5 | rd)
+
+    # Scalar FP writes clear the upper bits of the vector register; callers that need x86
+    # legacy pass-through use ins_elem to put the low lane back into the destination.
+    def _fp_s(self, base, rd, rn, rm, dbl):
+        self.emit(base | (0x400000 if dbl else 0) | rm << 16 | rn << 5 | rd)
+
+    def fadd_s(self, rd, rn, rm, dbl=False):
+        self._fp_s(0x1E202800, rd, rn, rm, dbl)
+
+    def fsub_s(self, rd, rn, rm, dbl=False):
+        self._fp_s(0x1E203800, rd, rn, rm, dbl)
+
+    def fmul_s(self, rd, rn, rm, dbl=False):
+        self._fp_s(0x1E200800, rd, rn, rm, dbl)
+
+    def fdiv_s(self, rd, rn, rm, dbl=False):
+        self._fp_s(0x1E201800, rd, rn, rm, dbl)
+
+    def fsqrt_s(self, rd, rn, dbl=False):
+        self.emit((0x1E61C000 if dbl else 0x1E21C000) | rn << 5 | rd)
+
+    def fmov_d(self, rd, rn):
+        self.emit(0x1E604000 | rn << 5 | rd)
+
+    def fmov_s_from_w(self, rd, rn):
+        self.emit(0x1E270000 | rn << 5 | rd)
+
+    def fmov_d_from_x(self, rd, rn):
+        self.emit(0x9E670000 | rn << 5 | rd)
+
+    def fmov_w_from_s(self, rd, rn):
+        self.emit(0x1E260000 | rn << 5 | rd)
+
+    def fmov_x_from_d(self, rd, rn):
+        self.emit(0x9E660000 | rn << 5 | rd)
+
+    def movi_zero(self, rd):
+        self.emit(0x4F00E400 | rd)
+
+    def ins_gpr_d(self, rd, rn, lane=0):
+        self.emit(0x4E001C00 | (((lane << 4) | 8) << 16) | rn << 5 | rd)
+
+    def ins_elem(self, rd, rn, size=4, dst_lane=0, src_lane=0):
+        """INS (element): copy one lane between vector registers, keeping the other lanes."""
+        src_shift = {1: 0, 2: 1, 4: 2, 8: 3}[size]
+        dst_shift = src_shift + 1
+        tag = size
+        assert 0 <= dst_lane < (16 >> src_shift) and 0 <= src_lane < (16 >> src_shift)
+        d5 = (dst_lane << dst_shift) | tag
+        s4 = (src_lane << src_shift) & 0xF
+        self.emit(0x6E000400 | d5 << 16 | s4 << 11 | rn << 5 | rd)
+
+    def neon_ushr(self, rd, rn, sh, shape):
+        esize = NEON_ESIZE[shape]
+        assert 1 <= sh <= esize
+        self.emit(0x6F000400 | (2 * esize - sh) << 16 | rn << 5 | rd)
+
+    def neon_sshr(self, rd, rn, sh, shape):
+        esize = NEON_ESIZE[shape]
+        assert 1 <= sh <= esize
+        self.emit(0x4F000400 | (2 * esize - sh) << 16 | rn << 5 | rd)
+
+    def neon_shl(self, rd, rn, sh, shape):
+        esize = NEON_ESIZE[shape]
+        assert 1 <= sh < esize
+        self.emit(0x4F005400 | (esize + sh) << 16 | rn << 5 | rd)
+
+    def ext(self, rd, rn, rm, imm):
+        assert 0 <= imm <= 15
+        self.emit(0x6E000000 | rm << 16 | imm << 11 | rn << 5 | rd)
+
+    def tbl(self, rd, rn, rm):
+        """TBL vD.16b, {vN.16b}, vM.16b: byte-wise lookup in one 16-byte table."""
+        self.emit(0x4E000000 | rm << 16 | rn << 5 | rd)
+
 
 # ---------------------------------------------------------------------------
 # guest->host register/flag contract
@@ -1156,6 +1473,41 @@ CTX_A = 0x10
 CTX_B = 0x18
 
 EF_CF, EF_PF, EF_AF, EF_ZF, EF_SF, EF_OF = 0x1, 0x4, 0x10, 0x40, 0x80, 0x800
+
+# guest xmm0..xmm15 -> host v16..v31; v0/v1 are SIMD scratch for memory sources, shifts and
+# shuffle indices. The integer runtime never touches vector registers.
+XMM_BASE = 16
+VTMP, VTMP2 = 0, 1
+
+# legacy SSE mnemonics handled by _emit_simd
+SSE_PACKED = {}
+for _stem, _method in (("padd", "neon_add"), ("psub", "neon_sub")):
+    for _suf, _shape in (("b", "16b"), ("w", "8h"), ("d", "4s"), ("q", "2d")):
+        SSE_PACKED[_stem + _suf] = (_method, _shape)
+for _stem, _method in (("padds", "neon_sqadd"), ("paddus", "neon_uqadd"),
+                       ("psubs", "neon_sqsub"), ("psubus", "neon_uqsub"),
+                       ("pavg", "neon_urhadd")):
+    for _suf, _shape in (("b", "16b"), ("w", "8h")):
+        SSE_PACKED[_stem + _suf] = (_method, _shape)
+for _stem, _method in (("pcmpeq", "neon_cmeq"), ("pcmpgt", "neon_cmgt")):
+    for _suf, _shape in (("b", "16b"), ("w", "8h"), ("d", "4s")):
+        SSE_PACKED[_stem + _suf] = (_method, _shape)
+SSE_PACKED.update({
+    "pminub": ("neon_umin", "16b"), "pmaxub": ("neon_umax", "16b"),
+    "pminsw": ("neon_smin", "8h"), "pmaxsw": ("neon_smax", "8h"),
+})
+SSE_SHIFT_INFO = {
+    "psrlw": ("ushr", "8h"), "psraw": ("sshr", "8h"), "psllw": ("shl", "8h"),
+    "psrld": ("ushr", "4s"), "psrad": ("sshr", "4s"), "pslld": ("shl", "4s"),
+    "psrlq": ("ushr", "2d"), "psllq": ("shl", "2d"),
+}
+SSE_LOGIC = {
+    "andps": "and", "andpd": "and", "pand": "and",
+    "andnps": "andn", "andnpd": "andn", "pandn": "andn",
+    "orps": "or", "orpd": "or", "por": "or",
+    "xorps": "xor", "xorpd": "xor", "pxor": "xor",
+}
+SSE_FP_STEMS = {"add", "sub", "mul", "div", "sqrt"}
 
 
 class UnhandledInsn(Exception):
@@ -2178,9 +2530,183 @@ class FunctionTranslator:
         a.mov(GMAP[4], GMAP[5])
         a.ldr_post(GMAP[5], GMAP[4], 8)
 
+    # -- legacy SSE / SSE2 -------------------------------------------------------
+    def _sse_src(self, ins, op, size):
+        """Host vector register holding an SSE source operand; memory loads into VTMP."""
+        a = self.asm
+        if op[0] == "v":
+            return XMM_BASE + op[1]
+        if op[0] == "m":
+            self._mem_addr(op[1], ADDR_T)
+            a.ldr_v(VTMP, ADDR_T, 0, size=size)
+            return VTMP
+        raise UnhandledInsn(ins, f"sse source {op}")
+
+    def _emit_sse_move(self, ins):
+        a = self.asm
+        m = ins.mnem
+        dst, src = ins.ops[0], ins.ops[1]
+        if m in ("movups", "movupd", "movaps", "movapd", "movdqa", "movdqu"):
+            if dst[0] == "v":
+                vd = XMM_BASE + dst[1]
+                if src[0] == "v":
+                    a.neon_mov(vd, XMM_BASE + src[1])
+                else:
+                    self._mem_addr(src[1], ADDR_T)
+                    a.ldr_v(vd, ADDR_T, 0, size=16)
+            else:
+                self._mem_addr(dst[1], ADDR_T)
+                a.str_v(XMM_BASE + src[1], ADDR_T, 0, size=16)
+            return
+        if m in ("movss", "movsd"):
+            size = 8 if m == "movsd" else 4
+            if dst[0] == "v" and src[0] in ("v", "m"):
+                vd = XMM_BASE + dst[1]
+                if src[0] == "v":
+                    a.ins_elem(vd, XMM_BASE + src[1], size=size)
+                else:
+                    self._mem_addr(src[1], ADDR_T)
+                    a.ldr_v(vd, ADDR_T, 0, size=size)  # memory load zeroes bits 127:size*8
+                return
+            if dst[0] == "m":
+                self._mem_addr(dst[1], ADDR_T)
+                a.str_v(XMM_BASE + src[1], ADDR_T, 0, size=size)
+                return
+            raise UnhandledInsn(ins, f"move form {dst} {src}")
+        # movd / movq with GPR or memory, then the 64-bit XMM-to-XMM/load/store forms.
+        if dst[0] == "v" and src[0] in ("r", "m"):
+            size = self._op_size(src)
+            if size not in (4, 8):
+                raise UnhandledInsn(ins, f"movd/q GPR size {size}")
+            self._load(ins, src, T0)
+            if size == 4:
+                a.fmov_s_from_w(XMM_BASE + dst[1], T0)
+            else:
+                a.fmov_d_from_x(XMM_BASE + dst[1], T0)
+            return
+        if dst[0] in ("r", "m") and src[0] == "v":
+            size = self._op_size(dst)
+            if size not in (4, 8):
+                raise UnhandledInsn(ins, f"movd/q GPR store size {size}")
+            if size == 4:
+                a.fmov_w_from_s(T0, XMM_BASE + src[1])
+            else:
+                a.fmov_x_from_d(T0, XMM_BASE + src[1])
+            self._store(ins, dst, T0)
+            return
+        if dst[0] == "v" and src[0] == "v":
+            a.fmov_d(XMM_BASE + dst[1], XMM_BASE + src[1])  # MOVQ xmm,xmm clears bits 127:64
+            return
+        raise UnhandledInsn(ins, f"movd/q form {dst} {src}")
+
+    def _emit_sse_shift(self, ins, dstv, ops):
+        a = self.asm
+        m = ins.mnem
+        count = ops[1][1] & 0xFF
+        if count == 0:
+            return
+        if m in ("psrldq", "pslldq"):
+            if count >= 16:
+                a.movi_zero(dstv)
+                return
+            a.movi_zero(VTMP2)
+            if m == "psrldq":
+                a.ext(dstv, dstv, VTMP2, count)
+            else:
+                a.ext(dstv, VTMP2, dstv, 16 - count)
+            return
+        kind, shape = SSE_SHIFT_INFO[m]
+        width = NEON_ESIZE[shape]
+        if count >= width:
+            if kind == "shl":
+                a.movi_zero(dstv)
+                return
+            count = width
+        if kind == "shl":
+            a.neon_shl(dstv, dstv, count, shape)
+        elif kind == "ushr":
+            a.neon_ushr(dstv, dstv, count, shape)
+        else:
+            a.neon_sshr(dstv, dstv, count, shape)
+
+    def _emit_sse_float(self, ins, dstv, src):
+        a = self.asm
+        suffix = ins.mnem[-2:]
+        stem = ins.mnem[:-2]
+        if suffix in ("ps", "pd"):
+            dbl = suffix == "pd"
+            srcv = self._sse_src(ins, src, 16)
+            if stem == "sqrt":
+                a.fsqrt_v(dstv, srcv, dbl)
+            else:
+                getattr(a, f"f{stem}_v")(dstv, dstv, srcv, dbl)
+            return
+        dbl = suffix == "sd"
+        size = 8 if dbl else 4
+        srcv = self._sse_src(ins, src, size)
+        if stem == "sqrt":
+            a.fsqrt_s(VTMP, srcv, dbl)
+        else:
+            getattr(a, f"f{stem}_s")(VTMP, dstv, srcv, dbl)
+        a.ins_elem(dstv, VTMP, size=size)       # legacy scalar ops preserve bits 127:32|64
+
+    def _emit_pshufd(self, ins, dstv, src, imm):
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        idx = bytearray()
+        for lane in range(4):
+            sel = (imm >> (2 * lane)) & 3
+            idx += bytes((4 * sel, 4 * sel + 1, 4 * sel + 2, 4 * sel + 3))
+        a.li(T0, int.from_bytes(idx[:8], "little"))
+        a.fmov_d_from_x(VTMP2, T0)              # low 64 bits of the byte index vector
+        a.li(T1, int.from_bytes(idx[8:], "little"))
+        a.ins_gpr_d(VTMP2, T1, lane=1)
+        a.tbl(dstv, srcv, VTMP2)
+
+    def _emit_simd(self, ins):
+        a = self.asm
+        m, ops = ins.mnem, ins.ops
+        if m not in SIMD_LEGACY_MNEMONICS:
+            raise UnhandledInsn(ins, f"simd {m}")
+        if m in ("movups", "movupd", "movaps", "movapd", "movdqa", "movdqu",
+                 "movss", "movsd", "movd", "movq"):
+            self._emit_sse_move(ins)
+            return
+        dst, src = ops[0], ops[1]
+        dstv = XMM_BASE + dst[1]
+        if m in SSE_LOGIC:
+            srcv = self._sse_src(ins, src, 16)
+            kind = SSE_LOGIC[m]
+            if kind == "and":
+                a.neon_and(dstv, dstv, srcv)
+            elif kind == "andn":
+                a.neon_bic(dstv, srcv, dstv)    # (~dst) & src
+            elif kind == "or":
+                a.neon_orr(dstv, dstv, srcv)
+            else:
+                a.neon_eor(dstv, dstv, srcv)
+            return
+        if m in SSE_PACKED:
+            method, shape = SSE_PACKED[m]
+            srcv = self._sse_src(ins, src, 16)
+            getattr(a, method)(dstv, dstv, srcv, shape)
+            return
+        if m in SSE_SHIFT_INFO or m in ("psrldq", "pslldq"):
+            self._emit_sse_shift(ins, dstv, ops)
+            return
+        if m == "pshufd":
+            self._emit_pshufd(ins, dstv, src, ops[2][1] & 0xFF)
+            return
+        if m[:-2] in SSE_FP_STEMS:
+            self._emit_sse_float(ins, dstv, src)
+            return
+        raise UnhandledInsn(ins, f"simd {m}")
+
     def _emit_one(self, ins):
         k, m = ins.kind, ins.mnem
-        if k == "mov":
+        if k == "simd":
+            self._emit_simd(ins)
+        elif k == "mov":
             self._emit_mov(ins)
         elif k == "lea":
             self._emit_lea(ins)
@@ -2598,20 +3124,65 @@ def run_result(code, guest_va=0x46000000):
 # CLI
 # ---------------------------------------------------------------------------
 
+def _read_file(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
 def _cmd_disasm(args):
-    data = open(args.file, "rb").read()
-    for ins in disasm(data, args.base):
-        raw = data[ins.addr - args.base:ins.addr - args.base + max(ins.size, 1)]
+    data = _read_file(args.file)
+    base = 0 if args.base is None else args.base
+    for ins in disasm(data, base):
+        raw = data[ins.addr - base:ins.addr - base + max(ins.size, 1)]
         print(f"{ins.addr:10x}  {raw.hex():24} {ins}")
         if ins.error or ins.unknown:
             break
 
 
+def _cmd_emit_kernel(args):
+    data = _read_file(args.kernel_file)
+    base = 0x46000000 if args.base is None else args.base
+    img, tr = build_test_kernel(data, base)
+    with open(args.out, "wb") as f:
+        f.write(img)
+    print(f"wrote {args.out}: {len(img)} bytes, {tr.stats['insns']} translated, "
+          f"{len(tr.stats['unhandled'])} unhandled")
+    for u in tr.stats["unhandled"]:
+        print(f"unhandled: {u}", file=sys.stderr)
+    return 1 if tr.stats["unhandled"] else 0
+
+
+def _cmd_run(args):
+    data = _read_file(args.run_file)
+    base = 0x46000000 if args.base is None else args.base
+    try:
+        result, tr = run_result(data, base)
+    except RuntimeError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(f"R={result:08x}  ({tr.stats['insns']} translated, "
+          f"{len(tr.stats['unhandled'])} unhandled)")
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description="x86-64 -> arm64 recompiler groundwork")
-    p.add_argument("--disasm", dest="file")
-    p.add_argument("--base", type=lambda s: int(s, 0), default=0)
+    p.add_argument("--disasm", dest="file", metavar="FILE",
+                   help="decode a raw x86-64 byte file")
+    p.add_argument("--run", dest="run_file", metavar="FILE",
+                   help="translate a raw x86-64 function and run it under qemu-system-aarch64; prints R=<guest edi>")
+    p.add_argument("--emit-kernel", dest="kernel_file", metavar="FILE",
+                   help="translate a raw x86-64 function to a flat aarch64 kernel image (requires --out)")
+    p.add_argument("--out", metavar="FILE", help="output file for --emit-kernel")
+    p.add_argument("--base", type=lambda s: int(s, 0), default=None,
+                   help="guest base address (default: 0 for --disasm, 0x46000000 for --run/--emit-kernel)")
     args = p.parse_args(argv)
+    if args.kernel_file:
+        if not args.out:
+            p.error("--emit-kernel requires --out")
+        return _cmd_emit_kernel(args)
+    if args.run_file:
+        return _cmd_run(args)
     if args.file:
         _cmd_disasm(args)
         return 0

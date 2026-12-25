@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="night">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vice Recomp — the arm64 recompiler for Project ReCity</title>
+  <meta name="description" content="Vice Recomp is a game-free x86-64 to arm64 static recompiler for the Xbox build in Project ReCity. Explore the animated showcase, run the recorded demo, and unlock the built-in trophies.">
+  <meta name="theme-color" content="#070817">
+  <meta property="og:title" content="Vice Recomp — Project ReCity on arm64">
+  <meta property="og:description" content="The neon coast, recompiled for arm64. A game-free static recompiler showcase with a live demo and built-in trophies.">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Orbitron:wght@600;700;800;900&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="assets/site.css">
+  <script>
+    // Apply a saved theme before first paint, and mark that scripts are running.
+    document.documentElement.classList.add('js');
+    try {
+      var savedTheme = localStorage.getItem('vice-recomp-theme');
+      if (savedTheme === 'day' || savedTheme === 'night') document.documentElement.dataset.theme = savedTheme;
+      var savedMotion = localStorage.getItem('vice-recomp-motion');
+      var systemReduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (savedMotion === 'off' || (savedMotion !== 'on' && systemReduce)) document.documentElement.classList.add('reduce-motion');
+    } catch (e) {}
+  </script>
+  <noscript><style>.boot { display: none !important; }</style></noscript>
+</head>
+<body>
+  <a class="skip-link" href="#overview">Skip to content</a>
+
+  <!-- Icon sprite -->
+  <svg xmlns="http://www.w3.org/2000/svg" class="sprite" aria-hidden="true" focusable="false">
+    <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v6c0 4.2 2.9 7.6 7 9 4.1-1.4 7-4.8 7-9V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5Z"/><path d="m3 13 9 5 9-5"/><path d="m3 17 9 5 9-5"/></symbol>
+    <symbol id="i-chip" viewBox="0 0 24 24"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M9 3v3M12 3v3M15 3v3M9 18v3M12 18v3M15 18v3M3 9h3M3 12h3M3 15h3M18 9h3M18 12h3M18 15h3"/></symbol>
+    <symbol id="i-terminal" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7 9 3 3-3 3M13 15h4"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="m8 6-5 6 5 6M16 6l5 6-5 6M13.5 4l-3 16"/></symbol>
+    <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5 5-2Z"/></symbol>
+    <symbol id="i-trophy" viewBox="0 0 24 24"><path d="M8 4h8v5a4 4 0 0 1-8 0V4Z"/><path d="M8 5H5v2a3 3 0 0 0 3 3M16 5h3v2a3 3 0 0 1-3 3M12 13v4M9 17h6v4H9zM8 21h8"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4.5v15l12-7.5-12-7.5Z" fill="currentColor"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4 12h15M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m4 12.5 5 5L20 6.5"/></symbol>
+    <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3 2.7 5.8 6.3.8-4.6 4.4 1.2 6.2L12 17.2 6.4 20.2l1.2-6.2L3 9.6l6.3-.8L12 3Z"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H12v15H6.5A2.5 2.5 0 0 0 4 20.5v-15Z"/><path d="M20 5.5A2.5 2.5 0 0 0 17.5 3H12v15h5.5a2.5 2.5 0 0 1 2.5 2.5v-15Z"/></symbol>
+    <symbol id="i-crown" viewBox="0 0 24 24"><path d="m3 7 4 3 5-6 5 6 4-3-2 10H5L3 7Z"/><path d="M5 20h14"/></symbol>
+    <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 2c.6 5.4 4.6 9.4 10 10-5.4.6-9.4 4.6-10 10-.6-5.4-4.6-9.4-10-10 5.4-.6 9.4-4.6 10-10Z"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-reset" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 2.6-6.4L3 8"/><path d="M3 3v5h5"/></symbol>
+    <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="i-wave" viewBox="0 0 24 24"><path d="M2 12c2.5-5 5-5 7.5 0s5 5 7.5 0 3.5-4 5-2"/><path d="M2 17c2.5-4 5-4 7.5 0s5 4 7.5 0 3.5-3 5-1.5" opacity=".5"/></symbol>
+    <symbol id="palm" viewBox="0 0 220 300"><g fill="currentColor"><path d="M103 300c2-60 1-120-3-170l10 1c6 52 7 112 5 169z"/><path d="M102 132C74 108 42 108 14 124c30-4 58 0 86 20z"/><path d="M102 132c26-28 58-34 92-20-34-2-62 4-88 28z"/><path d="M102 130C82 96 52 82 18 86c34 8 60 24 80 54z"/><path d="M104 130c20-34 50-50 84-48-34 10-58 26-78 56z"/><path d="M100 134c-22 6-42 22-54 46 20-16 40-24 62-24z"/><path d="M106 134c22 8 40 24 50 48-18-16-36-24-58-24z"/><circle cx="102" cy="134" r="8"/></g></symbol>
+  </svg>
+
+  <!-- Decorative page background -->
+  <div class="page-bg" aria-hidden="true"></div>
+  <div class="bg-grid" aria-hidden="true"></div>
+  <div class="bg-scan" aria-hidden="true"></div>
+
+  <!-- Boot overlay -->
+  <div class="boot" id="boot" aria-hidden="true">
+    <div class="boot-inner">
+      <img class="boot-mark" src="assets/favicon.svg" alt="" width="74" height="74">
+      <span class="boot-title">VICE RECOMP</span>
+      <span class="boot-sub">Warming up the grid</span>
+      <span class="boot-bar"><i></i></span>
+    </div>
+  </div>
+
+  <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
+
+  <!-- Header -->
+  <header class="site-header" id="site-header">
+    <div class="header-inner">
+      <a class="brand" href="#overview" aria-label="Vice Recomp — back to top">
+        <img class="brand-mark" src="assets/favicon.svg" alt="" width="40" height="40">
+        <span class="brand-text">
+          <span class="brand-name">VICE RECOMP</span>
+          <span class="brand-sub">Project ReCity</span>
+        </span>
+      </a>
+      <nav class="desktop-nav" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#flow">Pipeline</a>
+        <a href="#demo">Demo</a>
+        <a href="#achievements">Trophies</a>
+        <a href="#roadmap">Roadmap</a>
+        <a href="#start">Start</a>
+        <a href="#faq">FAQ</a>
+      </nav>
+      <div class="header-actions">
+        <button class="trophy-btn" id="trophy-btn" type="button" aria-label="Open trophy drawer" aria-haspopup="dialog" aria-controls="drawer">
+          <svg class="icon" aria-hidden="true"><use href="#i-trophy"/></svg>
+          <span id="trophy-count">0/10</span>
+        </button>
+        <button class="icon-btn motion-btn" id="motion-btn" type="button" aria-label="Turn animations on" aria-pressed="true" title="Animations are on — click to turn them off">
+          <svg class="icon when-motion-off" aria-hidden="true"><use href="#i-spark"/></svg>
+          <svg class="icon when-motion-on" aria-hidden="true"><use href="#i-wave"/></svg>
+        </button>
+        <button class="icon-btn" id="theme-btn" type="button" aria-label="Switch to Dayglow theme" aria-pressed="false">
+          <svg class="icon when-night" aria-hidden="true"><use href="#i-sun"/></svg>
+          <svg class="icon when-day" aria-hidden="true"><use href="#i-moon"/></svg>
+        </button>
+        <a class="icon-btn hide-sm" href="https://github.com/pixl27/ProjectReCity" target="_blank" rel="noopener" aria-label="Project ReCity on GitHub" data-github>
+          <svg class="icon" aria-hidden="true"><use href="#i-code"/></svg>
+        </a>
+        <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="mobile-nav">
+          <svg class="icon" aria-hidden="true"><use href="#i-menu"/></svg>
+        </button>
+      </div>
+    </div>
+    <nav class="mobile-nav" id="mobile-nav" aria-label="Mobile" hidden>
+      <a href="#features">Features</a>
+      <a href="#flow">Pipeline</a>
+      <a href="#demo">Demo</a>
+      <a href="#achievements">Trophies</a>
+      <a href="#roadmap">Roadmap</a>
+      <a href="#start">Start</a>
+      <a href="#faq">FAQ</a>
+      <a href="https://github.com/pixl27/ProjectReCity" target="_blank" rel="noopener" data-github>GitHub <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
+    </nav>
+  </header>
+
+  <main>
+    <!-- HERO -->
+    <section class="hero" id="overview" data-visit="overview">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <span class="eyebrow"><span class="dot" aria-hidden="true"></span> Project ReCity · arm64 static recompiler</span>
+          <h1 class="hero-title">
+            <span class="line t-vice" data-text="VICE">Vice</span>
+            <span class="line t-recomp">Recomp</span>
+          </h1>
+          <p class="hero-lede">The neon coast, recompiled for arm64. An open, game-free static recompiler that lifts the Xbox build's x86-64 code to arm64 — no JIT, no shortcuts, and not one byte of the game.</p>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="#demo"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg> Run the demo</a>
+            <a class="btn btn-ghost" href="#flow">See the pipeline <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+          </div>
+          <div class="badges" aria-label="Project facts">
+            <span class="badge"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg> No game files</span>
+            <span class="badge"><svg class="icon" aria-hidden="true"><use href="#i-bolt"/></svg> No JIT</span>
+            <span class="badge"><svg class="icon" aria-hidden="true"><use href="#i-star"/></svg> GPL-3.0-or-later</span>
+            <span class="badge"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg> Hand-built fixtures</span>
+          </div>
+          <div class="stats" id="stats" aria-label="Project numbers">
+            <div class="stat"><span class="stat-num" data-count="81">81</span><span class="stat-label">SSE/SSE2 mnemonics on NEON</span></div>
+            <div class="stat"><span class="stat-num" data-count="69">69</span><span class="stat-label">tests in the suite</span></div>
+            <div class="stat"><span class="stat-num" data-count="16">16</span><span class="stat-label">XMM registers mapped</span></div>
+            <div class="stat"><span class="stat-num" data-count="0">0</span><span class="stat-label">game bytes shipped</span></div>
+            <p class="stats-note">81 legacy SSE/SSE2 forms are implemented. The suite has 62 recompiler + 7 census tests with hand-built fixtures; the 44 exec tests need QEMU and skip cleanly without it. No game code is used.</p>
+          </div>
+        </div>
+
+        <div class="hero-visual">
+          <div class="scene" id="scene" aria-hidden="true">
+            <canvas id="stars"></canvas>
+            <div class="scene-sun-glow"></div>
+            <svg class="scene-sun" viewBox="0 0 320 320">
+              <defs>
+                <linearGradient id="sunGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0" stop-color="#ffe27a"/>
+                  <stop offset=".5" stop-color="#ff8a4c"/>
+                  <stop offset="1" stop-color="#ff2f8e"/>
+                </linearGradient>
+                <mask id="sunMask">
+                  <rect width="320" height="320" fill="#fff"/>
+                  <rect y="150" width="320" height="3" fill="#000"/>
+                  <rect y="164" width="320" height="5" fill="#000"/>
+                  <rect y="180" width="320" height="8" fill="#000"/>
+                  <rect y="198" width="320" height="11" fill="#000"/>
+                  <rect y="218" width="320" height="15" fill="#000"/>
+                  <rect y="240" width="320" height="20" fill="#000"/>
+                  <rect y="264" width="320" height="28" fill="#000"/>
+                </mask>
+              </defs>
+              <circle cx="160" cy="160" r="118" fill="url(#sunGrad)" mask="url(#sunMask)"/>
+            </svg>
+            <div class="scene-horizon"></div>
+            <div class="palm palm-a">
+              <svg viewBox="0 0 220 300" aria-hidden="true"><use href="#palm"/></svg>
+            </div>
+            <div class="palm palm-b">
+              <svg viewBox="0 0 220 300" aria-hidden="true"><use href="#palm"/></svg>
+            </div>
+            <div class="scene-grid"><div class="grid-plane"></div></div>
+            <div class="scene-hud">
+              <span class="hud-pill">x86-64</span>
+              <svg class="icon hud-arrow" aria-hidden="true"><use href="#i-arrow"/></svg>
+              <span class="hud-pill hud-pill--hot">arm64</span>
+              <span class="hud-note">81 mnemonics · 0 game bytes</span>
+            </div>
+            <span class="scene-chip chip-a">pxor xmm0, xmm0</span>
+            <span class="scene-chip chip-b">R=12345678</span>
+          </div>
+        </div>
+      </div>
+      <a class="scroll-cue" href="#features" aria-label="Scroll to features">
+        <span class="mouse" aria-hidden="true"><span class="wheel"></span></span>
+        <span>Scroll the strip</span>
+      </a>
+    </section>
+
+    <!-- MARQUEE -->
+    <div class="marquee" aria-hidden="true">
+      <div class="marquee-inner">
+        <div class="marquee-track">
+          <span>paddd</span><i>◆</i><span>pshufd</span><i>◆</i><span>movdqu</span><i>◆</i><span>sqrtps</span><i>◆</i><span>pandn</span><i>◆</i><span>pslld</span><i>◆</i><span>paddusb</span><i>◆</i><span>pmaxsw</span><i>◆</i><span>pcmpeqd</span><i>◆</i><span>movss</span><i>◆</i><span>addpd</span><i>◆</i><span>psubq</span><i>◆</i><span>psraw</span><i>◆</i><span>pavgb</span><i>◆</i><span>movdqa</span><i>◆</i><span>divss</span><i>◆</i><span>pcmpgtb</span><i>◆</i><span>psrldq</span><i>◆</i>
+        </div>
+        <div class="marquee-track">
+          <span>paddd</span><i>◆</i><span>pshufd</span><i>◆</i><span>movdqu</span><i>◆</i><span>sqrtps</span><i>◆</i><span>pandn</span><i>◆</i><span>pslld</span><i>◆</i><span>paddusb</span><i>◆</i><span>pmaxsw</span><i>◆</i><span>pcmpeqd</span><i>◆</i><span>movss</span><i>◆</i><span>addpd</span><i>◆</i><span>psubq</span><i>◆</i><span>psraw</span><i>◆</i><span>pavgb</span><i>◆</i><span>movdqa</span><i>◆</i><span>divss</span><i>◆</i><span>pcmpgtb</span><i>◆</i><span>psrldq</span><i>◆</i>
+        </div>
+      </div>
+    </div>
+
+    <!-- FEATURES -->
+    <section class="section" id="features" data-visit="features">
+      <div class="container">
+        <header class="section-head reveal">
+          <span class="kicker">Why it hits different</span>
+          <h2>Built for the silicon you actually carry.</h2>
+          <p class="lede">Vice Recomp is the arm64 arm of Project ReCity: a static recompiler with no game data, no JIT entitlement and a test bench that proves every step with hand-written bytes.</p>
+        </header>
+        <div class="feature-grid">
+          <article class="feature-card reveal">
+            <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-bolt"/></svg></div>
+            <h3>Static ahead-of-time</h3>
+            <p>Lift Xbox x86-64 straight to arm64 before launch. No JIT entitlement, no runtime translator, no sandbox fight.</p>
+            <div class="feature-tags"><span>AOT</span><span>no JIT</span><span>arm64</span></div>
+          </article>
+          <article class="feature-card reveal">
+            <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-shield"/></svg></div>
+            <h3>Game-free by design</h3>
+            <p>Every fixture is assembled by hand. No game files, no keys and no decryption — the repository holds code and test bytes only.</p>
+            <div class="feature-tags"><span>0 game bytes</span><span>hand-built fixtures</span></div>
+          </article>
+          <article class="feature-card reveal">
+            <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg></div>
+            <h3>SSE/SSE2 on NEON</h3>
+            <p>81 legacy vector mnemonics, from <code>paddd</code> to <code>sqrtpd</code> and <code>pshufd</code>, with guest XMM0–15 mapped to host V16–V31.</p>
+            <div class="feature-tags"><span>81 mnemonics</span><span>xmm → v16–31</span></div>
+          </article>
+          <article class="feature-card reveal">
+            <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-chip"/></svg></div>
+            <h3>Truthful flags</h3>
+            <p>Lazy flag analysis rides arm NZCV when one producer covers every consumer, and rebuilds canonical x86 EFLAGS when it cannot.</p>
+            <div class="feature-tags"><span>NZCV</span><span>canonical EFLAGS</span></div>
+          </article>
+          <article class="feature-card reveal">
+            <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg></div>
+            <h3>Runs on the bench</h3>
+            <p>Translated functions run as a flat arm64 kernel under QEMU with semihosting. The guest <code>ret</code> exits and prints <code>R=&lt;guest edi&gt;</code>.</p>
+            <div class="feature-tags"><span>qemu-system-aarch64</span><span>R=…</span></div>
+          </article>
+          <article class="feature-card reveal">
+            <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg></div>
+            <h3>Census and CLI</h3>
+            <p>Walk every <code>.pdata</code> function for coverage with the census tool, or point the CLI at any raw function bytes you made yourself.</p>
+            <div class="feature-tags"><span>--disasm</span><span>--emit-kernel</span><span>--run</span></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- PIPELINE -->
+    <section class="section" id="flow" data-visit="flow">
+      <div class="container">
+        <header class="section-head reveal">
+          <span class="kicker">The pipeline</span>
+          <h2>From Xbox bytes to arm64.</h2>
+          <p class="lede">Four stages, no magic. Click a stage or use the arrow keys to see what each part does today.</p>
+        </header>
+        <div class="pipeline reveal">
+          <div class="stage-tabs" role="tablist" aria-label="Recompiler stages">
+            <button class="stage-tab" type="button" role="tab" id="tab-decode" aria-controls="panel-decode" aria-selected="true" data-stage="decode">
+              <span class="stage-num">01</span>
+              <span class="stage-name">Decode</span>
+              <span class="stage-sub">x86-64 bytes → operands</span>
+              <span class="stage-dot" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span>
+            </button>
+            <button class="stage-tab" type="button" role="tab" id="tab-translate" aria-controls="panel-translate" aria-selected="false" tabindex="-1" data-stage="translate">
+              <span class="stage-num">02</span>
+              <span class="stage-name">Translate</span>
+              <span class="stage-sub">flags, control flow</span>
+              <span class="stage-dot" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span>
+            </button>
+            <button class="stage-tab" type="button" role="tab" id="tab-emit" aria-controls="panel-emit" aria-selected="false" tabindex="-1" data-stage="emit">
+              <span class="stage-num">03</span>
+              <span class="stage-name">Emit</span>
+              <span class="stage-sub">arm64 + NEON encodings</span>
+              <span class="stage-dot" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span>
+            </button>
+            <button class="stage-tab" type="button" role="tab" id="tab-run" aria-controls="panel-run" aria-selected="false" tabindex="-1" data-stage="run">
+              <span class="stage-num">04</span>
+              <span class="stage-name">Run</span>
+              <span class="stage-sub">flat kernel under QEMU</span>
+              <span class="stage-dot" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span>
+            </button>
+          </div>
+          <div class="stage-panels">
+            <article class="stage-panel" id="panel-decode" role="tabpanel" aria-labelledby="tab-decode" data-stage="decode">
+              <div>
+                <h3>Decode: x86-64 in</h3>
+                <p>A length-and-operand decoder with no third-party dependency. It reads prefixes and REX, ModRM/SIB, RIP-relative and moffs addressing, high-byte registers, immediates, groups, and the legacy SSE/SSE2 subset.</p>
+                <ul class="stage-points">
+                  <li>Handles every integer form the test fixtures exercise, from <code>adc</code> chains to <code>rep movsb</code>.</li>
+                  <li>SSE forms become typed operands; unknown SIMD stays a generic hazard.</li>
+                  <li>VEX and EVEX opcodes are recognised as stubs for later work.</li>
+                </ul>
+              </div>
+              <pre class="stage-code"><span class="c-dim">$ python -I tools/x64_recomp.py --disasm function.bin</span>
+         0  b878563412               0x0: mov rax/4 0x12345678
+         5  660f6ec0                 0x5: movd xmm0 rax/4
+         9  660f7ec7                 0x9: movd rdi/4 xmm0
+         d  c3                       0xd: ret</pre>
+            </article>
+            <article class="stage-panel" id="panel-translate" role="tabpanel" aria-labelledby="tab-translate" data-stage="translate" hidden>
+              <div>
+                <h3>Translate: one function at a time</h3>
+                <p>A linear sweep turns decoded instructions into arm64. Lazy flag analysis keeps values in arm NZCV when one producer covers every consumer, and falls back to a canonical EFLAGS word in the context block when it cannot.</p>
+                <ul class="stage-points">
+                  <li>Signed and unsigned branches match x86 semantics, including borrow inversion.</li>
+                  <li>Direct jumps and calls become arm <code>b</code>; <code>ret</code> and indirect jumps ride <code>rt_dispatch</code>.</li>
+                  <li>Unsupported instructions emit <code>brk</code> and land in <code>stats["unhandled"]</code> — never silent wrongness.</li>
+                </ul>
+              </div>
+              <pre class="stage-code"><span class="c-dim"># a four-instruction function</span>
+0x46000000  mov  eax, 0x12345678
+0x46000005  movd xmm0, eax
+0x46000009  movd edi, xmm0
+0x4600000d  ret
+<span class="c-ok">→ 4 translated, 0 unhandled</span></pre>
+            </article>
+            <article class="stage-panel" id="panel-emit" role="tabpanel" aria-labelledby="tab-emit" data-stage="emit" hidden>
+              <div>
+                <h3>Emit: arm64 and NEON</h3>
+                <p>A dependency-free arm64 encoder for integer, bitfield, load/store, branch and system instructions, plus NEON vector and scalar float encoders. Guest state lives in fixed host registers.</p>
+                <ul class="stage-points">
+                  <li>Guest <code>rax</code>–<code>r15</code> live in <code>x19</code>–<code>x27</code> and <code>x9</code>–<code>x15</code>; <code>x28</code> holds the context pointer.</li>
+                  <li>Guest <code>xmm0</code>–<code>xmm15</code> map to <code>v16</code>–<code>v31</code>; <code>v0</code> and <code>v1</code> are scratch.</li>
+                  <li>Scalar ops preserve upper lanes; memory loads and <code>movq</code> zero them like x86.</li>
+                </ul>
+              </div>
+              <pre class="stage-code"><span class="c-dim"># register map</span>
+guest rax..r8   →  x19..x27
+guest r9..r15   →  x9..x15
+guest xmm0..15  →  v16..v31
+x28             →  context pointer
+scratch         →  v0, v1</pre>
+            </article>
+            <article class="stage-panel" id="panel-run" role="tabpanel" aria-labelledby="tab-run" data-stage="run" hidden>
+              <div>
+                <h3>Run: proof under emulation</h3>
+                <p><code>build_test_kernel</code> packs the translated function into a flat arm64 kernel image. <code>run_kernel</code> boots <code>qemu-system-aarch64</code> with semihosting; the guest <code>ret</code> exits and prints the value in <code>edi</code>.</p>
+                <ul class="stage-points">
+                  <li><code>--emit-kernel</code> writes the flat image and exits 1 if any instruction is unhandled.</li>
+                  <li><code>--run</code> translates and runs one raw function file; it needs <code>qemu-system-aarch64</code>.</li>
+                  <li>The test harness runs the same fixtures and skips cleanly when QEMU is absent.</li>
+                </ul>
+              </div>
+              <pre class="stage-code"><span class="c-dim">$ python -I tools/x64_recomp.py --emit-kernel function.bin --out kernel.bin</span>
+wrote kernel.bin: 432 bytes, 4 translated, 0 unhandled
+<span class="c-dim">$ python -I tools/x64_recomp.py --run function.bin</span>
+<span class="c-ok">R=12345678  (4 translated, 0 unhandled)</span></pre>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- DEMO -->
+    <section class="section" id="demo" data-visit="demo">
+      <div class="container">
+        <header class="section-head reveal">
+          <span class="kicker">Live from the test bench</span>
+          <h2>Try the recompiler.</h2>
+          <p class="lede">Pick a hand-built function and watch the recorded pipeline run. No game code — these are the same byte fixtures the test suite executes.</p>
+        </header>
+        <div class="demo-card reveal">
+          <div class="demo-controls">
+            <h3>Choose a fixture</h3>
+            <div class="sample-list" role="group" aria-label="Demo fixtures">
+              <button class="sample-btn is-active" type="button" data-sample="movd">
+                <span class="sample-name"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg> movd roundtrip</span>
+                <span class="sample-meta">b8 78 56 34 12 · 66 0f 6e c0 … · 4 insns</span>
+              </button>
+              <button class="sample-btn" type="button" data-sample="pxor">
+                <span class="sample-name"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg> zero a vector</span>
+                <span class="sample-meta">66 0f ef c0 · 66 0f 7e c7 · c3 · 3 insns</span>
+              </button>
+              <button class="sample-btn" type="button" data-sample="add">
+                <span class="sample-name"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg> add &amp; return</span>
+                <span class="sample-meta">b8 28 00 00 00 · 83 c0 02 · 89 c7 · c3 · 4 insns</span>
+              </button>
+              <button class="sample-btn" type="button" data-sample="sum">
+                <span class="sample-name"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg> countdown loop</span>
+                <span class="sample-meta">bf 00 00 00 00 · b9 05 00 00 00 · 01 cf … · 6 insns</span>
+              </button>
+            </div>
+            <button class="btn btn-primary btn-block" id="run-demo" type="button">
+              <svg class="icon" aria-hidden="true"><use href="#i-play"/></svg><span id="run-demo-label">Run sample</span>
+            </button>
+            <p class="demo-note">Recorded output from <code>tools/x64_recomp.py</code> and the fixtures in <code>tests/test_x64_recomp.py</code>. This demo replays it in your browser; no game code is involved.</p>
+          </div>
+          <div class="terminal" aria-label="Recorded recompiler output">
+            <div class="terminal-bar">
+              <span class="term-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+              <span class="term-title">vice-recomp — tools/x64_recomp.py</span>
+              <span class="term-badge">recorded</span>
+            </div>
+            <pre class="terminal-body" id="terminal-body" role="log" aria-live="polite"><span class="t-dim">$ pick a fixture, then press Run sample</span>
+<span class="t-dim">recorded output · hand-built bytes · no game code</span></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ACHIEVEMENTS -->
+    <section class="section" id="achievements" data-visit="achievements">
+      <div class="container">
+        <header class="section-head reveal">
+          <span class="kicker">Built-in trophies</span>
+          <h2>The page is part of the game.</h2>
+          <p class="lede">Ten trophies are wired into the page. Explore, run the demo, flip the lights — each unlock lands in your trophy drawer and stays in this browser.</p>
+        </header>
+        <div class="achievements-layout reveal">
+          <aside class="rank-card glass" aria-label="Trophy progress">
+            <div class="rank-ring">
+              <svg viewBox="0 0 140 140" aria-hidden="true">
+                <circle class="ring-bg" cx="70" cy="70" r="58"></circle>
+                <circle class="ring-fill" id="ring-fill" cx="70" cy="70" r="58"></circle>
+              </svg>
+              <div class="ring-label"><strong id="rank-count">0/10</strong><span>trophies</span></div>
+            </div>
+            <span class="rank-kicker">Current rank</span>
+            <h3 id="rank-name">Coast Cadet</h3>
+            <p class="rank-desc" id="rank-desc">Fresh off the highway. The grid is warming up.</p>
+            <div class="xp-bar"><span class="xp-fill" id="xp-fill"></span></div>
+            <div class="xp-line"><span id="xp-text">0 XP</span><span id="xp-next">150 XP to Sunset Driver</span></div>
+            <button class="btn btn-ghost btn-block" id="open-drawer" type="button">
+              <svg class="icon" aria-hidden="true"><use href="#i-trophy"/></svg> Open trophy drawer
+            </button>
+            <button class="link-btn" id="reset-btn" type="button">
+              <svg class="icon" aria-hidden="true"><use href="#i-reset"/></svg> Reset progress
+            </button>
+          </aside>
+          <div class="achievement-grid" id="achievement-grid" aria-live="polite"></div>
+        </div>
+        <noscript><p class="noscript-note">Turn on JavaScript to unlock trophies and run the demo. Every trophy works without a server.</p></noscript>
+      </div>
+    </section>
+
+    <!-- ROADMAP -->
+    <section class="section" id="roadmap" data-visit="roadmap">
+      <div class="container">
+        <header class="section-head reveal">
+          <span class="kicker">Honest status</span>
+          <h2>Where the build stands.</h2>
+          <p class="lede">No hype, no fake screenshots. Here is what runs today, what is next, and what is still out of reach.</p>
+        </header>
+        <div class="roadmap-grid">
+          <article class="road-col road-done reveal">
+            <div class="road-head"><span class="road-dot" aria-hidden="true"></span><span class="road-label">Ships now</span></div>
+            <h3>Working on the bench</h3>
+            <ul class="road-list">
+              <li><strong>x86-64 decoder</strong>Prefixes, REX, ModRM/SIB, groups, immediates and the legacy SSE/SSE2 subset.</li>
+              <li><strong>arm64 emitter</strong>Integer, bitfield, memory, branch and system encoders with no assembler dependency.</li>
+              <li><strong>Function translator</strong>Lazy flag analysis, canonical EFLAGS fallback and a dispatch table.</li>
+              <li><strong>SSE/SSE2 on NEON</strong>81 mnemonics for moves, bitwise, packed integer, shifts, float and pshufd.</li>
+              <li><strong>CLI and census</strong><code>--disasm</code>, <code>--emit-kernel</code>, <code>--run</code>, plus a <code>.pdata</code> coverage walk.</li>
+              <li><strong>Test suite</strong>62 recompiler + 7 census tests with hand-built byte fixtures; 44 need QEMU.</li>
+            </ul>
+          </article>
+          <article class="road-col road-next reveal">
+            <div class="road-head"><span class="road-dot" aria-hidden="true"></span><span class="road-label">In the lab</span></div>
+            <h3>Next on the grid</h3>
+            <ul class="road-list">
+              <li><strong>Census on a real image</strong>Instruction histogram, coverage and hazard list from a genuine PE.</li>
+              <li><strong>SIMD beyond the subset</strong>Unpack, shuffle, convert, integer multiply, SSSE3/SSE4, then VEX/AVX.</li>
+              <li><strong>std and RCL/RCR</strong>Remaining integer gaps, one rule at a time.</li>
+              <li><strong>SEH and unwind</strong>Translate <code>.xdata</code> prologue work so C++ exceptions can unwind.</li>
+              <li><strong>arm64 userland runner</strong>A JIT-free Mach-O runner to replace the QEMU harness on Apple silicon.</li>
+              <li><strong>Graphics on Apple</strong>Vulkan through MoltenVK as the first target; a Metal backend later.</li>
+            </ul>
+          </article>
+          <article class="road-col road-honest reveal">
+            <div class="road-head"><span class="road-dot" aria-hidden="true"></span><span class="road-label">Not yet</span></div>
+            <h3>Keep it real</h3>
+            <div class="road-callout">
+              <strong>There is no playable GTA 6 emulator for arm64 yet.</strong>
+              <p>Vice Recomp is recompiler groundwork. The engine image is not in this repository and nothing here has run against real game code. The fixtures run under emulation; the game does not.</p>
+            </div>
+            <ul class="road-list road-list--space">
+              <li><strong>No game files, ever</strong>Nothing is included, downloaded or decrypted. The PC project asks for your own copy; this page asks for nothing.</li>
+              <li><strong>No silent wrongness</strong>Anything outside the subset is reported as unhandled.</li>
+              <li><strong>No affiliation</strong>Fan-made work under GPL-3.0-or-later; trademarks belong to their owners.</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- GET STARTED -->
+    <section class="section" id="start" data-visit="start">
+      <div class="container">
+        <header class="section-head reveal">
+          <span class="kicker">Get started</span>
+          <h2>Five commands to the grid.</h2>
+          <p class="lede">Everything runs on the standard library. Replace <code>function.bin</code> with raw x86-64 bytes of a function you wrote yourself — not a game file.</p>
+        </header>
+        <div class="start-grid">
+          <div class="code-card glass reveal">
+            <div class="code-card-head">
+              <span>Terminal</span>
+              <button class="copy-btn" id="copy-cmds" type="button">
+                <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span id="copy-label">Copy commands</span>
+              </button>
+            </div>
+            <pre class="code-block"><code id="cli-commands">git clone https://github.com/pixl27/ProjectReCity
+cd ProjectReCity
+python -I tools/x64_recomp.py --disasm function.bin
+python -I tools/x64_recomp.py --emit-kernel function.bin --out kernel.bin
+python -I tools/x64_recomp.py --run function.bin
+python -I tests/test_x64_recomp.py</code></pre>
+          </div>
+          <div class="docs-card glass reveal">
+            <h3>Read the map</h3>
+            <ul class="doc-links">
+              <li><a href="https://github.com/pixl27/ProjectReCity/blob/main/docs/mobile.md" target="_blank" rel="noopener"><span><span class="doc-path">docs/mobile.md</span><span class="doc-note">Design, contract and honest limits</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
+              <li><a href="https://github.com/pixl27/ProjectReCity/blob/main/docs/design.md" target="_blank" rel="noopener"><span><span class="doc-path">docs/design.md</span><span class="doc-note">Measured formats and translator rules</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
+              <li><a href="https://github.com/pixl27/ProjectReCity/blob/main/ROADMAP.md" target="_blank" rel="noopener"><span><span class="doc-path">ROADMAP.md</span><span class="doc-note">State of every part, with evidence</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
+              <li><a href="https://github.com/pixl27/ProjectReCity/blob/main/CHANGELOG.md" target="_blank" rel="noopener"><span><span class="doc-path">CHANGELOG.md</span><span class="doc-note">What changed, newest first</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
+              <li><a href="https://github.com/pixl27/ProjectReCity/blob/main/tests/test_x64_recomp.py" target="_blank" rel="noopener"><span><span class="doc-path">tests/test_x64_recomp.py</span><span class="doc-note">The fixtures that run today</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
+            </ul>
+            <p class="license-note">GPL-3.0-or-later · free software · not affiliated with or endorsed by Rockstar Games or Take-Two Interactive.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- FAQ -->
+    <section class="section" id="faq" data-visit="faq">
+      <div class="container">
+        <header class="section-head reveal">
+          <span class="kicker">Straight answers</span>
+          <h2>Questions from the curb.</h2>
+        </header>
+        <div class="faq-list reveal">
+          <div class="faq-item" id="faq-1">
+            <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a1" id="faq-q1">Does Vice Recomp include GTA 6 or any game files?<span class="faq-plus" aria-hidden="true"></span></button></h3>
+            <div class="faq-a" id="faq-a1" role="region" aria-labelledby="faq-q1" hidden><p>No. Never. The repository holds code and hand-built test fixtures only. No game data, keys or decryption tools are included, downloaded or linked. The PC project needs your own copy of the game; this recompiler page does not.</p></div>
+          </div>
+          <div class="faq-item" id="faq-2">
+            <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a2" id="faq-q2">Can I play GTA 6 on my phone with it yet?<span class="faq-plus" aria-hidden="true"></span></button></h3>
+            <div class="faq-a" id="faq-a2" role="region" aria-labelledby="faq-q2" hidden><p>No. Vice Recomp is recompiler groundwork: hand-built functions translate to arm64 and run under emulation. The game itself does not run on arm64 yet. The roadmap on this page lists the real next steps.</p></div>
+          </div>
+          <div class="faq-item" id="faq-3">
+            <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a3" id="faq-q3">Why static recompilation instead of a JIT?<span class="faq-plus" aria-hidden="true"></span></button></h3>
+            <div class="faq-a" id="faq-a3" role="region" aria-labelledby="faq-q3" hidden><p>Apple's mobile systems restrict just-in-time translation. Translating ahead of time gives a plain arm64 binary with no JIT entitlement. The console's <code>.pdata</code> tables give exact function boundaries, so the recompiler can enumerate code without guessing.</p></div>
+          </div>
+          <div class="faq-item" id="faq-4">
+            <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a4" id="faq-q4">What actually works today?<span class="faq-plus" aria-hidden="true"></span></button></h3>
+            <div class="faq-a" id="faq-a4" role="region" aria-labelledby="faq-q4" hidden><p>The decoder, the arm64 and NEON emitter, the integer and legacy SSE/SSE2 translator, the dispatch runtime, the QEMU test harness, the CLI and the census tool. The suite holds 62 recompiler tests and 7 census tests, all with hand-built fixtures; 44 recompiler exec tests need QEMU and skip cleanly without it. Unsupported instructions are reported as unhandled, never guessed.</p></div>
+          </div>
+          <div class="faq-item" id="faq-5">
+            <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a5" id="faq-q5">How can I help?<span class="faq-plus" aria-hidden="true"></span></button></h3>
+            <div class="faq-a" id="faq-a5" role="region" aria-labelledby="faq-q5" hidden><p>Pick an item from <a href="https://github.com/pixl27/ProjectReCity/blob/main/ROADMAP.md" target="_blank" rel="noopener">ROADMAP.md</a>, claim it in the project's coordination issue, and keep game files, extracted assets and generated shaders out of issues and pull requests.</p></div>
+          </div>
+          <div class="faq-item" id="faq-6">
+            <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a6" id="faq-q6">What license does it use?<span class="faq-plus" aria-hidden="true"></span></button></h3>
+            <div class="faq-a" id="faq-a6" role="region" aria-labelledby="faq-q6" hidden><p>Project ReCity is free software under the GNU General Public License v3.0 or later. Third-party code keeps its own license. Vice Recomp is a fan-made interface and is not affiliated with or endorsed by Rockstar Games or Take-Two Interactive.</p></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <a class="brand" href="#overview" aria-label="Vice Recomp — back to top">
+          <img class="brand-mark" src="assets/favicon.svg" alt="" width="40" height="40">
+          <span class="brand-text"><span class="brand-name">VICE RECOMP</span><span class="brand-sub">Project ReCity</span></span>
+        </a>
+        <p>A fan-made landing page for the game-free arm64 recompiler in Project ReCity. No game files. No keys. No decryption.</p>
+      </div>
+      <nav class="footer-col" aria-label="Page sections">
+        <h4>Explore</h4>
+        <a href="#features">Features</a>
+        <a href="#flow">Pipeline</a>
+        <a href="#demo">Demo</a>
+        <a href="#achievements">Trophies</a>
+        <a href="#roadmap">Roadmap</a>
+      </nav>
+      <nav class="footer-col" aria-label="Project links">
+        <h4>Project</h4>
+        <a href="https://github.com/pixl27/ProjectReCity" target="_blank" rel="noopener" data-github>GitHub repository</a>
+        <a href="https://github.com/pixl27/ProjectReCity/blob/main/docs/mobile.md" target="_blank" rel="noopener">docs/mobile.md</a>
+        <a href="https://github.com/pixl27/ProjectReCity/blob/main/ROADMAP.md" target="_blank" rel="noopener">ROADMAP.md</a>
+        <a href="https://github.com/pixl27/ProjectReCity/blob/main/CHANGELOG.md" target="_blank" rel="noopener">CHANGELOG.md</a>
+        <a href="https://github.com/pixl27/ProjectReCity/blob/main/LICENSE" target="_blank" rel="noopener">License (GPL-3.0)</a>
+      </nav>
+    </div>
+    <div class="container footer-bottom">
+      <span>© <span id="year">2026</span> Vice Recomp · a Project ReCity fan page.</span>
+      <span>Not affiliated with or endorsed by Rockstar Games or Take-Two Interactive. All trademarks belong to their owners.</span>
+    </div>
+  </footer>
+
+  <button class="back-top" id="to-top" type="button" aria-label="Back to top">
+    <svg class="icon" aria-hidden="true"><use href="#i-up"/></svg>
+  </button>
+
+  <!-- Trophy drawer -->
+  <div class="drawer-backdrop" id="drawer-backdrop" aria-hidden="true"></div>
+  <aside class="drawer" id="drawer" role="dialog" aria-modal="true" aria-labelledby="drawer-title" aria-hidden="true" tabindex="-1">
+    <div class="drawer-head">
+      <div>
+        <span class="kicker">Vice Recomp</span>
+        <h2 id="drawer-title">Trophy drawer</h2>
+      </div>
+      <button class="icon-btn" id="drawer-close" type="button" aria-label="Close trophy drawer">
+        <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+      </button>
+    </div>
+    <div class="drawer-body">
+      <div class="drawer-rank">
+        <div class="drawer-rank-top">
+          <div>
+            <span class="rank-kicker">Current rank</span>
+            <strong id="d-rank-name">Coast Cadet</strong>
+          </div>
+          <span class="drawer-count" id="d-count">0/10</span>
+        </div>
+        <div class="xp-bar"><span class="xp-fill" id="d-xp-fill"></span></div>
+        <div class="xp-line"><span id="d-xp-text">0 XP</span><span id="d-xp-next">150 XP to Sunset Driver</span></div>
+      </div>
+      <div class="drawer-list" id="drawer-list"></div>
+    </div>
+    <div class="drawer-foot">
+      <span>Saved in this browser only.</span>
+      <button class="link-btn" id="drawer-reset" type="button"><svg class="icon" aria-hidden="true"><use href="#i-reset"/></svg> Reset</button>
+    </div>
+  </aside>
+
+  <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
+  <canvas class="confetti" id="confetti" aria-hidden="true"></canvas>
+
+  <script src="assets/site.js" defer></script>
+</body>
+</html>
