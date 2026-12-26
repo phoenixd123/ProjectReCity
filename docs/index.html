@@ -301,7 +301,7 @@
             <button class="stage-tab" type="button" role="tab" id="tab-run" aria-controls="panel-run" aria-selected="false" tabindex="-1" data-stage="run">
               <span class="stage-num">04</span>
               <span class="stage-name">Run</span>
-              <span class="stage-sub">flat kernel under QEMU</span>
+              <span class="stage-sub">flat kernel under QEMU or Unicorn</span>
               <span class="stage-dot" aria-hidden="true"><svg class="icon"><use href="#i-check"/></svg></span>
             </button>
           </div>
@@ -514,7 +514,7 @@ wrote kernel.bin: 432 bytes, 4 translated, 0 unhandled
         <header class="section-head reveal">
           <span class="kicker">Get started</span>
           <h2>Seven commands to the grid.</h2>
-          <p class="lede">Everything runs on the standard library. Replace <code>function.bin</code> with raw x86-64 bytes of a function you wrote yourself — not a game file.</p>
+          <p class="lede">The Python tools and tests run on the standard library. Building the exe needs Windows and network access. Replace <code>function.bin</code> with raw x86-64 bytes of a function you wrote yourself — not a game file.</p>
         </header>
         <div class="start-grid">
           <div class="code-card glass reveal">
@@ -535,7 +535,7 @@ python -I scripts/build_vice_exe.py   # Windows: vice-recomp.exe + release zip</
           <div class="docs-card glass reveal">
             <h3>Read the map</h3>
             <ul class="doc-links">
-              <li><a href="https://github.com/phoenixd123/ProjectReCity/releases/latest" target="_blank" rel="noopener"><span><span class="doc-path">Releases</span><span class="doc-note">vice-recomp.exe for Windows, zip and SHA-256</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
+              <li><a href="https://github.com/phoenixd123/ProjectReCity/releases/latest" target="_blank" rel="noopener"><span><span class="doc-path">Releases</span><span class="doc-note">Windows exe zip and SHA-256; <code>--run</code> needs QEMU installed separately</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
               <li><a href="https://github.com/phoenixd123/ProjectReCity/blob/main/docs/mobile.md" target="_blank" rel="noopener"><span><span class="doc-path">docs/mobile.md</span><span class="doc-note">Design, contract and honest limits</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
               <li><a href="https://github.com/phoenixd123/ProjectReCity/blob/main/docs/design.md" target="_blank" rel="noopener"><span><span class="doc-path">docs/design.md</span><span class="doc-note">Measured formats and translator rules</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
               <li><a href="https://github.com/phoenixd123/ProjectReCity/blob/main/ROADMAP.md" target="_blank" rel="noopener"><span><span class="doc-path">ROADMAP.md</span><span class="doc-note">State of every part, with evidence</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
