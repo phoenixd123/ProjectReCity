@@ -109,7 +109,7 @@
           <svg class="icon when-night" aria-hidden="true"><use href="#i-sun"/></svg>
           <svg class="icon when-day" aria-hidden="true"><use href="#i-moon"/></svg>
         </button>
-        <a class="icon-btn hide-sm" href="https://github.com/pixl27/ProjectReCity" target="_blank" rel="noopener" aria-label="Project ReCity on GitHub" data-github>
+        <a class="icon-btn hide-sm" href="https://github.com/phoenixd123/ProjectReCity" target="_blank" rel="noopener" aria-label="Project ReCity on GitHub" data-github>
           <svg class="icon" aria-hidden="true"><use href="#i-code"/></svg>
         </a>
         <button class="icon-btn menu-btn" id="menu-btn" type="button" aria-label="Open menu" aria-expanded="false" aria-controls="mobile-nav">
@@ -125,7 +125,7 @@
       <a href="#roadmap">Roadmap</a>
       <a href="#start">Start</a>
       <a href="#faq">FAQ</a>
-      <a href="https://github.com/pixl27/ProjectReCity" target="_blank" rel="noopener" data-github>GitHub <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
+      <a href="https://github.com/phoenixd123/ProjectReCity" target="_blank" rel="noopener" data-github>GitHub <svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a>
     </nav>
   </header>
 
@@ -142,6 +142,7 @@
           <p class="hero-lede">The neon coast, recompiled for arm64. An open, game-free static recompiler that lifts the Xbox build's x86-64 code to arm64 — no JIT, no shortcuts, and not one byte of the game.</p>
           <div class="hero-cta">
             <a class="btn btn-primary" href="#demo"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg> Run the demo</a>
+            <a class="btn btn-ghost" href="https://github.com/phoenixd123/ProjectReCity/releases/latest" target="_blank" rel="noopener">Download the exe <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
             <a class="btn btn-ghost" href="#flow">See the pipeline <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
           </div>
           <div class="badges" aria-label="Project facts">
@@ -151,11 +152,11 @@
             <span class="badge"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg> Hand-built fixtures</span>
           </div>
           <div class="stats" id="stats" aria-label="Project numbers">
-            <div class="stat"><span class="stat-num" data-count="222">222</span><span class="stat-label">legacy SIMD + popcnt mnemonics on NEON</span></div>
-            <div class="stat"><span class="stat-num" data-count="81">81</span><span class="stat-label">tests in the suite</span></div>
+            <div class="stat"><span class="stat-num" data-count="226">226</span><span class="stat-label">legacy SIMD + popcnt mnemonics on NEON</span></div>
+            <div class="stat"><span class="stat-num" data-count="98">98</span><span class="stat-label">tests in the suite</span></div>
             <div class="stat"><span class="stat-num" data-count="16">16</span><span class="stat-label">XMM registers mapped</span></div>
             <div class="stat"><span class="stat-num" data-count="0">0</span><span class="stat-label">game bytes shipped</span></div>
-            <p class="stats-note">222 legacy mnemonics (221 SIMD forms from SSE through SSE4.1, plus <code>popcnt</code>) are implemented. The suite has 74 recompiler + 7 census tests with hand-built fixtures; the 53 exec tests need QEMU and skip cleanly without it. No game code is used.</p>
+            <p class="stats-note">226 legacy mnemonics (225 SIMD forms from SSE through SSE4.1, plus <code>popcnt</code>) are implemented. The suite has 91 recompiler + 7 census tests with hand-built fixtures; the 69 exec tests run under QEMU or the optional Unicorn package and skip only when neither is installed. No game code is used.</p>
           </div>
         </div>
 
@@ -195,7 +196,7 @@
               <span class="hud-pill">x86-64</span>
               <svg class="icon hud-arrow" aria-hidden="true"><use href="#i-arrow"/></svg>
               <span class="hud-pill hud-pill--hot">arm64</span>
-              <span class="hud-note">222 mnemonics · 0 game bytes</span>
+              <span class="hud-note">226 mnemonics · 0 game bytes</span>
             </div>
             <span class="scene-chip chip-a">pxor xmm0, xmm0</span>
             <span class="scene-chip chip-b">R=12345678</span>
@@ -244,8 +245,8 @@
           <article class="feature-card reveal">
             <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg></div>
             <h3>Legacy SIMD on NEON</h3>
-            <p>221 legacy SIMD mnemonics from SSE through SSE4.1 plus <code>popcnt</code>, from <code>paddd</code> to <code>blendvpd</code> and <code>pcmpgtq</code>, with guest XMM0–15 mapped to host V16–V31.</p>
-            <div class="feature-tags"><span>221 SIMD + popcnt</span><span>xmm → v16–31</span></div>
+            <p>225 legacy SIMD mnemonics from SSE through SSE4.1 (complete, including <code>dpps/dppd</code>, <code>mpsadbw</code> and <code>phminposuw</code>) plus <code>popcnt</code>, from <code>paddd</code> to <code>blendvpd</code> and <code>pcmpgtq</code>, with guest XMM0–15 mapped to host V16–V31.</p>
+            <div class="feature-tags"><span>225 SIMD + popcnt</span><span>xmm → v16–31</span></div>
           </article>
           <article class="feature-card reveal">
             <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-chip"/></svg></div>
@@ -256,8 +257,8 @@
           <article class="feature-card reveal">
             <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-terminal"/></svg></div>
             <h3>Runs on the bench</h3>
-            <p>Translated functions run as a flat arm64 kernel under QEMU with semihosting. The guest <code>ret</code> exits and prints <code>R=&lt;guest edi&gt;</code>.</p>
-            <div class="feature-tags"><span>qemu-system-aarch64</span><span>R=…</span></div>
+            <p>Translated functions run as a flat arm64 kernel under QEMU, or Unicorn when QEMU is absent, with semihosting. The guest <code>ret</code> exits and prints <code>R=&lt;guest edi&gt;</code>.</p>
+            <div class="feature-tags"><span>qemu or unicorn</span><span>R=…</span></div>
           </article>
           <article class="feature-card reveal">
             <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg></div>
@@ -324,7 +325,7 @@
             <article class="stage-panel" id="panel-translate" role="tabpanel" aria-labelledby="tab-translate" data-stage="translate" hidden>
               <div>
                 <h3>Translate: one function at a time</h3>
-                <p>A linear sweep turns decoded instructions into arm64. Lazy flag analysis keeps values in arm NZCV when one producer covers every consumer, and falls back to a canonical EFLAGS word in the context block when it cannot.</p>
+                <p>A linear sweep turns decoded instructions into arm64. Common 32/64-bit integer forms go register-direct; lazy flag analysis keeps values in arm NZCV when one producer covers every consumer, and falls back to a canonical EFLAGS word in the context block with write masks when it cannot.</p>
                 <ul class="stage-points">
                   <li>Signed and unsigned branches match x86 semantics, including borrow inversion.</li>
                   <li>Direct jumps and calls become arm <code>b</code>; <code>ret</code> and indirect jumps ride <code>rt_dispatch</code>.</li>
@@ -358,11 +359,11 @@ scratch         →  v0, v1</pre>
             <article class="stage-panel" id="panel-run" role="tabpanel" aria-labelledby="tab-run" data-stage="run" hidden>
               <div>
                 <h3>Run: proof under emulation</h3>
-                <p><code>build_test_kernel</code> packs the translated function into a flat arm64 kernel image. <code>run_kernel</code> boots <code>qemu-system-aarch64</code> with semihosting; the guest <code>ret</code> exits and prints the value in <code>edi</code>.</p>
+                <p><code>build_test_kernel</code> packs the translated function into a flat arm64 kernel image. <code>run_kernel</code> boots <code>qemu-system-aarch64</code> with semihosting, or runs the image on Unicorn when QEMU is absent; the guest <code>ret</code> exits and prints the value in <code>edi</code>.</p>
                 <ul class="stage-points">
                   <li><code>--emit-kernel</code> writes the flat image and exits 1 if any instruction is unhandled.</li>
-                  <li><code>--run</code> translates and runs one raw function file; it needs <code>qemu-system-aarch64</code>.</li>
-                  <li>The test harness runs the same fixtures and skips cleanly when QEMU is absent.</li>
+                  <li><code>--run</code> translates and runs one raw function file under <code>qemu-system-aarch64</code>, or the optional Unicorn package when QEMU is absent; the exe uses QEMU.</li>
+                  <li>The test harness runs the same fixtures and skips only when neither QEMU nor Unicorn is installed.</li>
                 </ul>
               </div>
               <pre class="stage-code"><span class="c-dim">$ python -I tools/x64_recomp.py --emit-kernel function.bin --out kernel.bin</span>
@@ -473,9 +474,9 @@ wrote kernel.bin: 432 bytes, 4 translated, 0 unhandled
               <li><strong>x86-64 decoder</strong>Prefixes, REX, ModRM/SIB, groups, immediates and the legacy SSE–SSE4.1 subset plus popcnt.</li>
               <li><strong>arm64 emitter</strong>Integer, bitfield, memory, branch and system encoders with no assembler dependency.</li>
               <li><strong>Function translator</strong>Lazy flag analysis, canonical EFLAGS fallback and a dispatch table.</li>
-              <li><strong>Legacy SIMD on NEON</strong>221 SIMD mnemonics (SSE to SSE4.1) plus popcnt: moves, bitwise, packed integer, multiply, shifts, float, compare, convert, shuffle and blend.</li>
-              <li><strong>CLI and census</strong><code>--disasm</code>, <code>--emit-kernel</code>, <code>--run</code>, plus a <code>.pdata</code> coverage walk.</li>
-              <li><strong>Test suite</strong>74 recompiler + 7 census tests with hand-built byte fixtures; 53 need QEMU.</li>
+              <li><strong>Legacy SIMD on NEON</strong>225 SIMD mnemonics (SSE to SSE4.1) plus popcnt: moves, bitwise, packed integer, multiply, dot products, SAD, horizontal min, shifts, float, compare, convert, shuffle and blend.</li>
+              <li><strong>CLI and census</strong><code>--disasm</code>, <code>--emit-kernel</code>, <code>--run</code>, <code>--version</code>, a <code>.pdata</code> coverage walk, and the standalone Windows <code>vice-recomp.exe</code> built by <code>scripts/build_vice_exe.py</code>.</li>
+              <li><strong>Test suite</strong>91 recompiler + 7 census tests with hand-built byte fixtures; 69 run under QEMU or Unicorn.</li>
             </ul>
           </article>
           <article class="road-col road-next reveal">
@@ -483,7 +484,7 @@ wrote kernel.bin: 432 bytes, 4 translated, 0 unhandled
             <h3>Next on the grid</h3>
             <ul class="road-list">
               <li><strong>Census on a real image</strong>Instruction histogram, coverage and hazard list from a genuine PE.</li>
-              <li><strong>SIMD beyond the subset</strong>VEX/AVX, crc32, pcmpestr*, dpps/dppd, mpsadbw, phminposuw, then x87.</li>
+              <li><strong>SIMD beyond the subset</strong>VEX/AVX, crc32, pcmpestr*, then x87.</li>
               <li><strong>std and RCL/RCR</strong>Remaining integer gaps, one rule at a time.</li>
               <li><strong>SEH and unwind</strong>Translate <code>.xdata</code> prologue work so C++ exceptions can unwind.</li>
               <li><strong>arm64 userland runner</strong>A JIT-free Mach-O runner to replace the QEMU harness on Apple silicon.</li>
@@ -512,7 +513,7 @@ wrote kernel.bin: 432 bytes, 4 translated, 0 unhandled
       <div class="container">
         <header class="section-head reveal">
           <span class="kicker">Get started</span>
-          <h2>Five commands to the grid.</h2>
+          <h2>Seven commands to the grid.</h2>
           <p class="lede">Everything runs on the standard library. Replace <code>function.bin</code> with raw x86-64 bytes of a function you wrote yourself — not a game file.</p>
         </header>
         <div class="start-grid">
@@ -523,21 +524,23 @@ wrote kernel.bin: 432 bytes, 4 translated, 0 unhandled
                 <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span id="copy-label">Copy commands</span>
               </button>
             </div>
-            <pre class="code-block"><code id="cli-commands">git clone https://github.com/pixl27/ProjectReCity
+            <pre class="code-block"><code id="cli-commands">git clone https://github.com/phoenixd123/ProjectReCity
 cd ProjectReCity
 python -I tools/x64_recomp.py --disasm function.bin
 python -I tools/x64_recomp.py --emit-kernel function.bin --out kernel.bin
 python -I tools/x64_recomp.py --run function.bin
-python -I tests/test_x64_recomp.py</code></pre>
+python -I tests/test_x64_recomp.py
+python -I scripts/build_vice_exe.py   # Windows: vice-recomp.exe + release zip</code></pre>
           </div>
           <div class="docs-card glass reveal">
             <h3>Read the map</h3>
             <ul class="doc-links">
-              <li><a href="https://github.com/pixl27/ProjectReCity/blob/main/docs/mobile.md" target="_blank" rel="noopener"><span><span class="doc-path">docs/mobile.md</span><span class="doc-note">Design, contract and honest limits</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
-              <li><a href="https://github.com/pixl27/ProjectReCity/blob/main/docs/design.md" target="_blank" rel="noopener"><span><span class="doc-path">docs/design.md</span><span class="doc-note">Measured formats and translator rules</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
-              <li><a href="https://github.com/pixl27/ProjectReCity/blob/main/ROADMAP.md" target="_blank" rel="noopener"><span><span class="doc-path">ROADMAP.md</span><span class="doc-note">State of every part, with evidence</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
-              <li><a href="https://github.com/pixl27/ProjectReCity/blob/main/CHANGELOG.md" target="_blank" rel="noopener"><span><span class="doc-path">CHANGELOG.md</span><span class="doc-note">What changed, newest first</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
-              <li><a href="https://github.com/pixl27/ProjectReCity/blob/main/tests/test_x64_recomp.py" target="_blank" rel="noopener"><span><span class="doc-path">tests/test_x64_recomp.py</span><span class="doc-note">The fixtures that run today</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
+              <li><a href="https://github.com/phoenixd123/ProjectReCity/releases/latest" target="_blank" rel="noopener"><span><span class="doc-path">Releases</span><span class="doc-note">vice-recomp.exe for Windows, zip and SHA-256</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
+              <li><a href="https://github.com/phoenixd123/ProjectReCity/blob/main/docs/mobile.md" target="_blank" rel="noopener"><span><span class="doc-path">docs/mobile.md</span><span class="doc-note">Design, contract and honest limits</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
+              <li><a href="https://github.com/phoenixd123/ProjectReCity/blob/main/docs/design.md" target="_blank" rel="noopener"><span><span class="doc-path">docs/design.md</span><span class="doc-note">Measured formats and translator rules</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
+              <li><a href="https://github.com/phoenixd123/ProjectReCity/blob/main/ROADMAP.md" target="_blank" rel="noopener"><span><span class="doc-path">ROADMAP.md</span><span class="doc-note">State of every part, with evidence</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
+              <li><a href="https://github.com/phoenixd123/ProjectReCity/blob/main/CHANGELOG.md" target="_blank" rel="noopener"><span><span class="doc-path">CHANGELOG.md</span><span class="doc-note">What changed, newest first</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
+              <li><a href="https://github.com/phoenixd123/ProjectReCity/blob/main/tests/test_x64_recomp.py" target="_blank" rel="noopener"><span><span class="doc-path">tests/test_x64_recomp.py</span><span class="doc-note">The fixtures that run today</span></span><svg class="icon" aria-hidden="true"><use href="#i-external"/></svg></a></li>
             </ul>
             <p class="license-note">GPL-3.0-or-later · free software · not affiliated with or endorsed by Rockstar Games or Take-Two Interactive.</p>
           </div>
@@ -567,11 +570,11 @@ python -I tests/test_x64_recomp.py</code></pre>
           </div>
           <div class="faq-item" id="faq-4">
             <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a4" id="faq-q4">What actually works today?<span class="faq-plus" aria-hidden="true"></span></button></h3>
-            <div class="faq-a" id="faq-a4" role="region" aria-labelledby="faq-q4" hidden><p>The decoder, the arm64 and NEON emitter, the integer and legacy SIMD translator, the dispatch runtime, the QEMU test harness, the CLI and the census tool. The suite holds 74 recompiler tests and 7 census tests, all with hand-built fixtures; 53 recompiler exec tests need QEMU and skip cleanly without it. Unsupported instructions are reported as unhandled, never guessed.</p></div>
+            <div class="faq-a" id="faq-a4" role="region" aria-labelledby="faq-q4" hidden><p>The decoder, the arm64 and NEON emitter, the integer and legacy SIMD translator, the dispatch runtime, the QEMU or Unicorn test runner, the standalone Windows <code>vice-recomp.exe</code> (built by <code>scripts/build_vice_exe.py</code> into a release zip), the CLI and the census tool. The suite holds 91 recompiler tests and 7 census tests, all with hand-built fixtures; the 69 exec tests run under QEMU or the optional Unicorn package and skip only when neither is installed. Unsupported instructions are reported as unhandled, never guessed.</p></div>
           </div>
           <div class="faq-item" id="faq-5">
             <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a5" id="faq-q5">How can I help?<span class="faq-plus" aria-hidden="true"></span></button></h3>
-            <div class="faq-a" id="faq-a5" role="region" aria-labelledby="faq-q5" hidden><p>Pick an item from <a href="https://github.com/pixl27/ProjectReCity/blob/main/ROADMAP.md" target="_blank" rel="noopener">ROADMAP.md</a>, claim it in the project's coordination issue, and keep game files, extracted assets and generated shaders out of issues and pull requests.</p></div>
+            <div class="faq-a" id="faq-a5" role="region" aria-labelledby="faq-q5" hidden><p>Pick an item from <a href="https://github.com/phoenixd123/ProjectReCity/blob/main/ROADMAP.md" target="_blank" rel="noopener">ROADMAP.md</a>, claim it in the project's coordination issue, and keep game files, extracted assets and generated shaders out of issues and pull requests.</p></div>
           </div>
           <div class="faq-item" id="faq-6">
             <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a6" id="faq-q6">What license does it use?<span class="faq-plus" aria-hidden="true"></span></button></h3>
@@ -601,11 +604,11 @@ python -I tests/test_x64_recomp.py</code></pre>
       </nav>
       <nav class="footer-col" aria-label="Project links">
         <h4>Project</h4>
-        <a href="https://github.com/pixl27/ProjectReCity" target="_blank" rel="noopener" data-github>GitHub repository</a>
-        <a href="https://github.com/pixl27/ProjectReCity/blob/main/docs/mobile.md" target="_blank" rel="noopener">docs/mobile.md</a>
-        <a href="https://github.com/pixl27/ProjectReCity/blob/main/ROADMAP.md" target="_blank" rel="noopener">ROADMAP.md</a>
-        <a href="https://github.com/pixl27/ProjectReCity/blob/main/CHANGELOG.md" target="_blank" rel="noopener">CHANGELOG.md</a>
-        <a href="https://github.com/pixl27/ProjectReCity/blob/main/LICENSE" target="_blank" rel="noopener">License (GPL-3.0)</a>
+        <a href="https://github.com/phoenixd123/ProjectReCity" target="_blank" rel="noopener" data-github>GitHub repository</a>
+        <a href="https://github.com/phoenixd123/ProjectReCity/blob/main/docs/mobile.md" target="_blank" rel="noopener">docs/mobile.md</a>
+        <a href="https://github.com/phoenixd123/ProjectReCity/blob/main/ROADMAP.md" target="_blank" rel="noopener">ROADMAP.md</a>
+        <a href="https://github.com/phoenixd123/ProjectReCity/blob/main/CHANGELOG.md" target="_blank" rel="noopener">CHANGELOG.md</a>
+        <a href="https://github.com/phoenixd123/ProjectReCity/blob/main/LICENSE" target="_blank" rel="noopener">License (GPL-3.0)</a>
       </nav>
     </div>
     <div class="container footer-bottom">

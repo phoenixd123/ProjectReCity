@@ -28,16 +28,26 @@ Standard library only; runs under `python -I` like the other tools.
 CLI:
     python -I tools/x64_recomp.py --disasm <file.bin> [--base VA]
     python -I tools/x64_recomp.py --emit-kernel <file.bin> --out <kernel.bin> [--base VA]
-    python -I tools/x64_recomp.py --run <file.bin> [--base VA]   (needs qemu-system-aarch64)
+    python -I tools/x64_recomp.py --run <file.bin> [--base VA]   (qemu-system-aarch64, else unicorn)
+    python -I tools/x64_recomp.py --version
+
+The same CLI ships as the standalone Windows program vice-recomp.exe (scripts/build_vice_exe.py;
+see docs/mobile.md). `--run` uses qemu-system-aarch64 when it is installed (QEMU_AARCH64 names the
+binary; find_qemu also looks beside the exe and in the default Windows install folder) and
+otherwise the optional `unicorn` package when it can be imported. The exe bundles no third-party
+emulator, so its `--run` needs QEMU. The rest of this file stays standard library only.
 """
 from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+VERSION = "2026.12.26"
 
 # ---------------------------------------------------------------------------
 # x86-64 decoder
@@ -61,12 +71,12 @@ FLAG_WRITERS = {
     "and": "NZCVPA", "sub": "NZCVPA", "xor": "NZCVPA", "cmp": "NZCVPA",
     "test": "NZCVPA", "neg": "NZCVPA",
     "inc": "NZVPA", "dec": "NZVPA",
-    "shl": "NZCP", "shr": "NZCP", "sar": "NZCP", "sal": "NZCP",
-    "rol": "C", "ror": "C", "rcl": "C", "rcr": "C",
+    "shl": "NZCPV", "shr": "NZCPV", "sar": "NZCPV", "sal": "NZCPV",
+    "rol": "CV", "ror": "CV", "rcl": "C", "rcr": "C",
     "imul": "CV", "mul": "CV",
     "bsf": "Z", "bsr": "Z",
     "bt": "C", "bts": "C", "btr": "C", "btc": "C",
-    "popcnt": "Z",
+    "popcnt": "NZCVPA",
     "cmps": "NZCVPA", "scas": "NZCVPA",
     "sahf": "NZCPA", "popf": "NZCVPA",
     "clc": "C", "stc": "C", "cmc": "C",
@@ -84,6 +94,39 @@ SUB_KIND = {"sub", "cmp", "sbb", "dec", "neg", "cmps", "scas"}
 ADD_KIND = {"add", "adc", "inc", "shl", "sal", "shr", "sar", "rol", "ror",
             "popf", "sahf", "mul", "imul", "clc", "stc", "cmc"}
 LOGIC_KIND = {"and", "or", "xor", "test", "popcnt"}
+
+# x86 eflags bit for each flag letter (N=SF, Z=ZF, C=CF, V=OF, P=PF, A=AF)
+_EF_BITS = {"C": 0x1, "P": 0x4, "A": 0x10, "Z": 0x40, "N": 0x80, "V": 0x800}
+_EF_ALL = 0x8D5
+
+
+def _flag_mask(flags):
+    m = 0
+    for f in flags:
+        m |= _EF_BITS[f]
+    return m
+
+
+# Instructions whose ARM emission touches NZCV without an arm flag contract.
+# They are barriers: no arm-NZCV consumer may read flags across them.
+_CLOBBER_ALWAYS = {"comiss", "ucomiss", "comisd", "ucomisd", "ptest",
+                   "cvttss2si", "cvttsd2si", "cvtss2si", "cvtsd2si",
+                   "sqrtss", "sqrtsd"}
+_VAR_SSE_SHIFTS = {"psrlw", "psrld", "psrlq", "psraw", "psrad",
+                   "psllw", "pslld", "psllq"}
+
+
+def _nzcv_clobber(ins):
+    if ins.mnem in _CLOBBER_ALWAYS:
+        return True
+    if ins.mnem in _VAR_SSE_SHIFTS and len(ins.ops) >= 2 and ins.ops[1][0] != "i":
+        return True
+    return False
+
+
+def _is_var_shift(ins):
+    """x86 GPR shift/rotate with count in CL: leaves flags unchanged when count==0."""
+    return ins.kind == "shift" and len(ins.ops) >= 2 and ins.ops[1][0] != "i"
 
 _ALU = ("add", "or", "adc", "sbb", "and", "sub", "xor", "cmp")
 _GROUP1 = _ALU
@@ -153,6 +196,7 @@ for _i in range(8):
     PRIMARY[0xB8 + _i] = ("mov", "Ov Iv")
 for _i in range(16):
     PRIMARY[0x70 + _i] = ("jcc", "Jb")
+PRIMARY[0x90] = ("nop", "")
 for _i in range(1, 8):
     PRIMARY[0x90 + _i] = ("xchg", "Oq Oq")
 for _i in range(8):
@@ -320,8 +364,10 @@ _SSE_FORMS_38 = {
     0x38: ("pminsb", "VW"), 0x39: ("pminsd", "VW"), 0x3A: ("pminuw", "VW"),
     0x3B: ("pminud", "VW"), 0x3C: ("pmaxsb", "VW"), 0x3D: ("pmaxsd", "VW"),
     0x3E: ("pmaxuw", "VW"), 0x3F: ("pmaxud", "VW"), 0x40: ("pmulld", "VW"),
+    0x41: ("phminposuw", "VW"),
 }
 _SSE_FORMS_3A = {
+    0x40: ("dpps", "VWI"), 0x41: ("dppd", "VWI"), 0x42: ("mpsadbw", "VWI"),
     0x08: ("roundps", "VWI"), 0x09: ("roundpd", "VWI"), 0x0A: ("roundss", "SSI"),
     0x0B: ("roundsd", "SDI"), 0x0C: ("blendps", "VWI"), 0x0D: ("blendpd", "VWI"),
     0x0E: ("pblendw", "VWI"), 0x0F: ("palignr", "VWII"),
@@ -342,8 +388,8 @@ SIMD_LEGACY_MNEMONICS = frozenset(
     + ["movd", "movq", "movhlps", "movlhps"]
     + [m for g in _SSE_SHIFT_GROUP.values() for m in g.values()])
 # SIMD instructions that write x86 flags (not part of the arm-NZCV contract).
-SIMD_FLAG_MNEMONICS = {"comiss": "ZCP", "ucomiss": "ZCP", "comisd": "ZCP",
-                       "ucomisd": "ZCP", "ptest": "ZC"}
+SIMD_FLAG_MNEMONICS = {"comiss": "NZCVPA", "ucomiss": "NZCVPA", "comisd": "NZCVPA",
+                       "ucomisd": "NZCVPA", "ptest": "NZCVPA"}
 
 
 def _sse_prefix(opsize, rep):
@@ -579,7 +625,6 @@ def _classify(ins, mnem, cc_index, state):
         ins.kind = "str"
         if mnem in ("cmps", "scas"):
             ins.flags_w = "NZCVPA"
-            ins.flags_r = "NZCVPA"
     elif mnem in _ALU or mnem in ("neg", "test"):
         ins.kind = "alu"
         ins.flags_w = FLAG_WRITERS[mnem]
@@ -591,6 +636,12 @@ def _classify(ins, mnem, cc_index, state):
         ins.kind = "shift"
         ins.flags_w = FLAG_WRITERS[mnem]
         ins.flags_r = FLAG_READERS.get(mnem, "")
+        if len(ins.ops) >= 2 and ins.ops[1][0] == "i":
+            # a shift by a statically zero masked count is a pure no-op on value and flags
+            op0 = ins.ops[0]
+            sz = op0[2] if op0[0] == "r" else (op0[1].get("size") or 0)
+            if sz and (ins.ops[1][1] & (0x3F if sz == 8 else 0x1F)) == 0:
+                ins.flags_w = ""
     elif mnem in ("imul", "mul", "div", "idiv"):
         ins.kind = "mul"
         ins.flags_w = FLAG_WRITERS.get(mnem, "")
@@ -631,7 +682,7 @@ def _classify(ins, mnem, cc_index, state):
     elif mnem in ("cld", "std"):
         ins.kind = "df"
     elif mnem in ("lahf", "sahf"):
-        ins.kind = "conv"
+        ins.kind = "alu"
         if mnem == "sahf":
             ins.flags_w = "NZCPA"
         else:
@@ -2264,7 +2315,8 @@ class FunctionTranslator:
                     out |= live_in[s]
                 live = set(out)
                 for ins in reversed(b):
-                    live -= set(ins.flags_w)
+                    if not _is_var_shift(ins):
+                        live -= set(ins.flags_w)
                     live |= set(ins.flags_r)
                 if out != live_out[key]:
                     live_out[key] = out
@@ -2281,7 +2333,8 @@ class FunctionTranslator:
             live = set(live_out[b[0].addr])
             for ins in reversed(b):
                 self.needed[ins.addr] = set(live) & set(ins.flags_w)
-                live -= set(ins.flags_w)
+                if not _is_var_shift(ins):
+                    live -= set(ins.flags_w)
                 live |= set(ins.flags_r)
 
         # materialize: writer whose written flags are live at block end stores the ctx word
@@ -2294,16 +2347,22 @@ class FunctionTranslator:
                 hit = pending & set(ins.flags_w)
                 if hit:
                     self.mat.add(ins.addr)
-                    pending -= hit
+                    if not _is_var_shift(ins):
+                        pending -= hit   # var shift keeps flags alive on count 0
                 if not pending:
                     break
 
-        # per-consumer producer: the arm-NZCV path is allowed only when ONE writer is
-        # the nearest producer of every flag the consumer reads. Otherwise the flag
-        # word must come from ctx, so each contributing writer is materialized.
+        # per-consumer producer: the arm-NZCV path is allowed only when the last
+        # instruction that touched NZCV is a clean flag producer that is the single
+        # nearest writer of every flag the consumer reads. NZCV clobberers are
+        # barriers; anything else must come from ctx, so each writer is materialized
+        # (with a write mask, so partial writers keep the other flags).
         self.arm_path = {}
         for b in self.blocks:
             writers = []
+            last_arm = None
+            last_ok = False
+            var_since = []
             for ins in b:
                 if ins.flags_r:
                     need = set(ins.flags_r)
@@ -2313,14 +2372,29 @@ class FunctionTranslator:
                             if f in w.flags_w:
                                 nearest[f] = w
                     prods = set(nearest.values())
-                    if len(prods) == 1 and set(nearest) == need:
-                        self.arm_path[ins.addr] = next(iter(prods))
+                    ok = (last_arm is not None and last_ok and prods == {last_arm}
+                          and set(nearest) == need
+                          and need <= set(FLAG_WRITERS.get(last_arm.mnem, "")))
+                    if ok:
+                        self.arm_path[ins.addr] = last_arm
                     else:
                         self.arm_path[ins.addr] = None
                         for w in prods:
                             self.mat.add(w.addr)
-                if ins.flags_w:
-                    writers.append(ins)
+                        for v in var_since:
+                            if need & set(v.flags_w):
+                                self.mat.add(v.addr)
+                clob = _nzcv_clobber(ins)
+                if _is_var_shift(ins):
+                    # count in CL may be zero, so this never defines the arm flags path
+                    last_arm = ins
+                    last_ok = False
+                    var_since.append(ins)
+                elif ins.flags_w or clob:
+                    last_arm = ins
+                    last_ok = (not clob) and ins.mnem in FLAG_WRITERS
+                    if ins.flags_w:
+                        writers.append(ins)
 
     # -- emit helpers ----------------------------------------------------------
     def _lbl(self, guest_addr):
@@ -2394,54 +2468,74 @@ class FunctionTranslator:
         else:
             raise UnhandledInsn(ins, f"store {op}")
 
-    def _mem_addr(self, m, rd):
+    def _mem_addr(self, m, rd, sf=1):
+        """Effective address of m into rd (32-bit arithmetic when sf=0, as a 32-bit
+        LEA needs). sf=0 is only used with a destination register rd; memory accesses
+        keep sf=1. GTMP stages large displacements so rd may alias a base/index reg."""
         a = self.asm
         disp = m["disp"]
         if m["rip"] or m.get("moffs") or (m["base"] is None and m["index"] is None):
             a.li(rd, (m["abs"] if m["abs"] is not None else disp) & 0xFFFFFFFFFFFFFFFF)
+            if sf == 0:
+                a.mov(rd, rd, sf=0)
             return
         base, idx = m["base"], m["index"]
         if idx is None:
             gb = GMAP[base]
             if disp == 0:
                 if gb != rd:
-                    a.mov(rd, gb)
-            elif -256 <= disp <= 255:
-                a.add(rd, gb, disp)
-            elif 0 <= disp < 4096:
-                a.add(rd, gb, disp)
-            elif -4096 < disp < 0:
-                a.sub(rd, gb, -disp)
+                    a.mov(rd, gb, sf)
+                elif sf == 0:
+                    a.mov(rd, rd, sf=0)
+            elif -4096 < disp < 4096:
+                (a.add if disp > 0 else a.sub)(rd, gb, abs(disp), sf)
             else:
-                a.li(rd, disp)
-                a.add_r(rd, rd, gb)
+                a.li(GTMP, disp)
+                a.add_r(rd, gb, GTMP, sf)
             return
         if base is not None:
-            a.add_r(rd, GMAP[base], GMAP[idx], sf=1, shift=0, imm6=m["scale"])
+            a.add_r(rd, GMAP[base], GMAP[idx], sf=sf, shift=0, imm6=m["scale"])
             if disp:
                 if -4096 < disp < 4096:
-                    a.add(rd, rd, disp)
+                    (a.add if disp > 0 else a.sub)(rd, rd, abs(disp), sf)
                 else:
                     a.li(GTMP, disp)
-                    a.add_r(rd, rd, GTMP)
+                    a.add_r(rd, rd, GTMP, sf)
         else:
-            a.lsl(rd, GMAP[idx], m["scale"])
+            a.lsl(rd, GMAP[idx], m["scale"], sf)
             if disp:
                 if -4096 < disp < 4096:
-                    a.add(rd, rd, disp)
+                    (a.add if disp > 0 else a.sub)(rd, rd, abs(disp), sf)
                 else:
                     a.li(GTMP, disp)
-                    a.add_r(rd, rd, GTMP)
+                    a.add_r(rd, rd, GTMP, sf)
 
     def _stash_res(self, ins, res_reg):
+        # ctx.res feeds PF (parity of the low byte) and AF. Only producers that
+        # actually write P or A may update it; otherwise a partial writer such as
+        # rol/ror would corrupt the PF of the previous result.
+        fw = FLAG_WRITERS.get(ins.mnem, "")
+        if "P" not in fw and "A" not in fw:
+            return
         need = self.needed.get(ins.addr, set())
         if "P" in need or "A" in need or ins.addr in self.mat:
             self.asm.stur(res_reg, CTX_REG, CTX_RES, size=8)
 
-    def _mkflags(self, kind):
+    def _mkflags(self, kind, mask=_EF_ALL):
         a = self.asm
         a.movz(T0, kind, 0, sf=0)
+        a.li(T1, mask)
         a.bl("rt_mkflags")
+
+    def _producer_kind(self, prod):
+        """rt_mkflags kind for a lone arm producer, or None if it already stored ctx."""
+        if prod.mnem in ("sahf", "popf", "popcnt"):
+            return None
+        if prod.mnem in SUB_KIND and prod.mnem not in ("inc", "dec"):
+            return 1
+        if prod.mnem in LOGIC_KIND:
+            return 2
+        return 0
 
     # -- condition emission ----------------------------------------------------
     # arm cond encodings for a cc given the producer mnemonic. Values:
@@ -2497,13 +2591,18 @@ class FunctionTranslator:
         self._ctx_jcc(ins.cc, lbl)
 
     def _parity_jcc(self, ins, lbl):
+        # parity is read from ctx.res; branch without touching NZCV (tst would clobber
+        # the arm flag chain of later instructions)
         a = self.asm
         a.ldur(T0, CTX_REG, CTX_RES, size=8)
         a.eor_shift(T0, T0, T0, 1, 4, sf=0)
         a.eor_shift(T0, T0, T0, 1, 2, sf=0)
         a.eor_shift(T0, T0, T0, 1, 1, sf=0)
-        a.tst_i(T0, 1, sf=0)
-        a.bcond("eq" if ins.cc == "p" else "ne", lbl)
+        a.and_i(T0, T0, 1, sf=0)
+        if ins.cc == "p":
+            a.cbz(T0, lbl, sf=0)
+        else:
+            a.cbnz(T0, lbl, sf=0)
 
     def _ctx_jcc(self, cc, lbl):
         a = self.asm
@@ -2511,18 +2610,27 @@ class FunctionTranslator:
         self._ctx_jcc_reg(cc, T0, lbl)
 
     def _ctx_jcc_reg(self, cc, w, lbl):
+        # Test bits with AND + CBZ/CBNZ, never with TST/SUBS: a ctx-path condition
+        # must not clobber arm NZCV, which still carries the current flag chain.
         a = self.asm
-        simple = {"e": (EF_ZF, "ne"), "ne": (EF_ZF, "eq"), "b": (EF_CF, "ne"),
-                  "ae": (EF_CF, "eq"), "s": (EF_SF, "ne"), "ns": (EF_SF, "eq"),
-                  "o": (EF_OF, "ne"), "no": (EF_OF, "eq"), "p": (EF_PF, "ne"),
-                  "np": (EF_PF, "eq")}
+        simple = {"e": (EF_ZF, True), "ne": (EF_ZF, False), "b": (EF_CF, True),
+                  "ae": (EF_CF, False), "s": (EF_SF, True), "ns": (EF_SF, False),
+                  "o": (EF_OF, True), "no": (EF_OF, False),
+                  "p": (EF_PF, True), "np": (EF_PF, False)}
         if cc in simple:
-            a.tst_i(w, simple[cc][0], sf=0)
-            a.bcond(simple[cc][1], lbl)
+            mask, nz = simple[cc]
+            a.and_i(w, w, mask, sf=0)
+            (a.cbnz if nz else a.cbz)(w, lbl, sf=0)
             return
-        if cc in ("be", "a"):
-            a.tst_i(w, EF_CF | EF_ZF, sf=0)
-            a.bcond("ne" if cc == "be" else "eq", lbl)
+        if cc == "be":                      # CF=1 or ZF=1
+            a.tbnz(w, 0, lbl)
+            a.tbnz(w, 6, lbl)
+            return
+        if cc == "a":                       # CF=0 and ZF=0
+            skip = self._skip_lbl()
+            a.tbnz(w, 0, skip)
+            a.tbz(w, 6, lbl)
+            a.label(skip)
             return
         if cc in ("l", "ge", "le", "g"):
             a.eor_shift(T1, w, w, 1, 4, sf=0)  # T1 bit7 = SF ^ OF
@@ -2573,21 +2681,122 @@ class FunctionTranslator:
                 a.bfi(GTMP, T1, 30, 1)
                 a.bfi(GTMP, T0, 29, 1)               # ah0 -> C
                 a.msr_nzcv(GTMP)
-                a.ldur(T1, CTX_REG, CTX_EFLAGS, size=8)
-                a.bfi(T1, T0, 0, 8)                # low byte := ah flag bits
-                a.stur(T1, CTX_REG, CTX_EFLAGS, size=8)
+                # low byte := (ah & 0xD5) | 0x02 (bits 1/3/5 fixed, like hardware)
+                a.movz(T2, 2, 0, sf=0)
+                a.ubfx(T1, T0, 0, 1, sf=0)
+                a.orr_r(T2, T2, T1, sf=0)          # CF + bit 1
+                a.ubfx(T1, T0, 2, 1, sf=0)
+                a.bfi(T2, T1, 2, 1)                # PF
+                a.ubfx(T1, T0, 4, 1, sf=0)
+                a.bfi(T2, T1, 4, 1)                # AF
+                a.ubfx(T1, T0, 6, 2, sf=0)         # ZF, SF
+                a.lsl(T1, T1, 6)
+                a.orr_r(T2, T2, T1, sf=0)
+                a.ldr(T1, CTX_REG, CTX_EFLAGS, size=4)
+                a.bfi(T1, T2, 0, 8)
+                a.str(T1, CTX_REG, CTX_EFLAGS, size=4)
+                a.ubfx(T1, T0, 2, 1)               # PF = ah bit 2
+                a.eor_i(T1, T1, 1, sf=0)           # odd-parity marker for ctx.res readers
+                a.stur(T1, CTX_REG, CTX_RES, size=8)
             else:
-                self._mkflags(0)
-                a.ldur(T0, CTX_REG, CTX_EFLAGS, size=8)
-                a.bfi(GMAP[0], T0, 8, 8)
-            self.arm_path[ins.addr] = ins
+                prod = self.arm_path.get(ins.addr)
+                kind = self._producer_kind(prod) if prod is not None else None
+                if kind is not None:
+                    self._mkflags(kind)
+                # AH := (EFLAGS & 0xD5) | 0x02; bits 1/3/5 are fixed
+                a.ldr(T0, CTX_REG, CTX_EFLAGS, size=4)
+                a.movz(T2, 2, 0, sf=0)
+                a.ubfx(T1, T0, 0, 1, sf=0)
+                a.orr_r(T2, T2, T1, sf=0)          # CF + bit 1
+                a.ubfx(T1, T0, 2, 1, sf=0)
+                a.bfi(T2, T1, 2, 1)                # PF
+                a.ubfx(T1, T0, 4, 1, sf=0)
+                a.bfi(T2, T1, 4, 1)                # AF
+                a.ubfx(T1, T0, 6, 2, sf=0)         # ZF, SF
+                a.lsl(T1, T1, 6)
+                a.orr_r(T2, T2, T1, sf=0)
+                a.bfi(GMAP[0], T2, 8, 8)
             return
         a = self.asm
+        if m not in ("add", "sub", "and", "or", "xor"):
+            raise UnhandledInsn(ins, m)
         dst, src = ins.ops
         sz = self._op_size(dst)
         need = self.needed.get(ins.addr, set())
         flaggy = bool(need) or ins.addr in self.mat
-        self._load(ins, src, T1)
+        sf = 1 if sz == 8 else 0
+        dreg = dst[0] == "r" and not (len(dst) > 3 and dst[3])
+        # register-direct fast path for 32/64-bit ops: one or two arm instructions
+        # instead of load-source, load-destination, op, store-result. Covers flagless
+        # and flag-writing forms (the arm op sets NZCV itself; logical flag ops clear
+        # C/V on arm, and the immediate forms with the result in a register need a
+        # separate TST to set NZCV).
+        if dreg and sz >= 4:
+            gd = GMAP[dst[1]]
+            src_reg = src[0] == "r" and src[2] == sz
+            src_mem = src[0] == "m" and self._op_size(src) == sz
+            imm_ok = False
+            uval = sv = 0
+            if src[0] == "i":
+                bits = sz * 8
+                uval = src[1] & ((1 << bits) - 1)
+                sv = uval - (1 << bits) if uval >> (bits - 1) else uval
+                if m in ("add", "sub"):
+                    imm_ok = -4095 <= sv <= 4095
+                elif -4095 <= sv <= 4095:
+                    imm_ok = sv == -1 or _bitmask_imm(uval, bits) is not None
+            if src_reg or src_mem or imm_ok:
+                if src_mem:
+                    self._load(ins, src, T1)     # address + load, then same as a register source
+                gs = T1 if src_mem else (GMAP[src[1]] if src_reg else None)
+                if "A" in need:                 # original operands for AF reconstruction
+                    a.stur(gd, CTX_REG, CTX_A, size=8)
+                    if src_reg or src_mem:
+                        a.stur(gs, CTX_REG, CTX_B, size=8)
+                    else:
+                        a.li(T1, uval)
+                        a.stur(T1, CTX_REG, CTX_B, size=8)
+                if m == "add":
+                    if src_reg or src_mem:
+                        (a.adds_r if flaggy else a.add_r)(gd, gd, gs, sf)
+                    else:
+                        (a.adds if flaggy else a.add)(gd, gd, sv, sf)
+                elif m == "sub":
+                    if src_reg or src_mem:
+                        (a.subs_r if flaggy else a.sub_r)(gd, gd, gs, sf)
+                    else:
+                        (a.subs if flaggy else a.sub)(gd, gd, sv, sf)
+                elif m == "and":
+                    if src_reg or src_mem:
+                        (a.ands_r if flaggy else a.and_r)(gd, gd, gs, sf)
+                    elif sv == -1:
+                        if sf == 0:
+                            a.mov(gd, gd, sf=0)         # 32-bit result zero-extends
+                        if flaggy:
+                            a.tst_r(gd, gd, sf)
+                    else:
+                        a.and_i(gd, gd, uval, sf)
+                        if flaggy:
+                            a.tst_r(gd, gd, sf)
+                else:                            # or / xor
+                    if src_reg or src_mem:
+                        (a.orr_r if m == "or" else a.eor_r)(gd, gd, gs, sf)
+                    elif m == "or":
+                        if sv == -1:
+                            a.mvn(gd, 31, sf)           # OR with -1 gives all ones
+                        else:
+                            a.orr_i(gd, gd, uval, sf)
+                    else:
+                        if sv == -1:
+                            a.mvn(gd, gd, sf)
+                        else:
+                            a.eor_i(gd, gd, uval, sf)
+                    if flaggy:
+                        a.tst_r(gd, gd, sf)
+                self._stash_res(ins, gd)
+                self._maybe_mkflags(ins)
+                return
+        self._load(ins, src, T1, as_size=sz)
         self._load(ins, dst, T0, as_size=sz)
         # partial-width ops compute in a widened temp to get correct N/Z at sz;
         # stash unshifted operands first for lazy AF
@@ -2598,7 +2807,7 @@ class FunctionTranslator:
         if sh:
             a.lsl(T0, T0, sh, sf=0)
             a.lsl(T1, T1, sh, sf=0)
-        self._alu_emit(ins, m, T0, T1, 1 if sz == 8 else 0, flaggy)
+        self._alu_emit(ins, m, T0, T1, sf, flaggy)
         if sh:
             a.lsr(T0, T0, sh, sf=0)
         self._store(ins, dst, T0)
@@ -2612,38 +2821,27 @@ class FunctionTranslator:
         elif m == "sub":
             (a.subs_r if flaggy else a.sub_r)(rd, rd, rm, sf)
         elif m == "and":
-            if flaggy:
-                a.ands_r(rd, rd, rm, sf)
-                self._clear_cv(ins)
-            else:
-                a.and_r(rd, rd, rm, sf)
+            # ANDS (and TST) already clear C and V on arm; no extra work needed
+            (a.ands_r if flaggy else a.and_r)(rd, rd, rm, sf)
         elif m in ("or", "xor"):
             (a.orr_r if m == "or" else a.eor_r)(rd, rd, rm, sf)
             if flaggy:
                 a.tst_r(rd, rd, sf)
-                self._clear_cv(ins)
         else:
             raise UnhandledInsn(ins, m)
 
-    def _clear_cv(self, ins):
-        need = self.needed.get(ins.addr, set())
-        if "C" in need or "V" in need or ins.addr in self.mat:
-            a = self.asm
-            a.mrs_nzcv(GTMP)
-            a.and_i(GTMP, GTMP, 0xC0000000)
-            a.msr_nzcv(GTMP)
-
     def _maybe_mkflags(self, ins):
         if ins.addr in self.mat:
-            # the stored word needs x86-polarity CF; NZCV still holds arm-polarity for
-            # subtract-kind producers, so normalize C in NZCV before snapshotting.
-            if ins.mnem in SUB_KIND:
-                a = self.asm
-                a.mrs_nzcv(GTMP)
-                a.eor_i(GTMP, GTMP, 0x20000000)
-                a.msr_nzcv(GTMP)
-            kind = 2 if ins.mnem in LOGIC_KIND else 0
-            self._mkflags(kind)
+            # rt_mkflags normalizes C polarity itself (kind 1 = subtract kind) and
+            # preserves NZCV, so arm-path consumers are not affected. The mask keeps
+            # flags this producer does not write (C for inc/dec, V for shifts, ...).
+            if ins.mnem in SUB_KIND and ins.mnem not in ("inc", "dec"):
+                kind = 1
+            elif ins.mnem in LOGIC_KIND:
+                kind = 2
+            else:
+                kind = 0
+            self._mkflags(kind, _flag_mask(FLAG_WRITERS.get(ins.mnem, "NZCVPA")))
 
     def _emit_cmp(self, ins):
         a = self.asm
@@ -2651,10 +2849,43 @@ class FunctionTranslator:
         dst, src = ins.ops
         sz = self._op_size(dst)
         need = self.needed.get(ins.addr, set())
-        self._load(ins, src, T1)
+        stash = "P" in need or "A" in need or ins.addr in self.mat
+        sf = 1 if sz == 8 else 0
+        dreg = dst[0] == "r" and not (len(dst) > 3 and dst[3])
+        # register-direct compare/test: the destination stays in its guest register and
+        # the immediate is sign-extended to the operand size like x86 does.
+        if not stash and sz >= 4 and dst[0] == "m" and src[0] == "r" and src[2] == sz:
+            # compare memory with a register: load the memory operand once
+            self._load(ins, dst, T0)
+            (a.cmp_r if m == "cmp" else a.tst_r)(T0, GMAP[src[1]], sf)
+            return
+        if not stash and dreg and sz >= 4:
+            gd = GMAP[dst[1]]
+            if src[0] == "r" and src[2] == sz:
+                gs = GMAP[src[1]]
+                (a.cmp_r if m == "cmp" else a.tst_r)(gd, gs, sf)
+                return
+            if src[0] == "i":
+                bits = sz * 8
+                uval = src[1] & ((1 << bits) - 1)
+                sv = uval - (1 << bits) if uval >> (bits - 1) else uval
+                if m == "cmp":
+                    if -4095 <= sv <= 4095:
+                        a.cmp(gd, sv, sf)
+                        return
+                elif sv == -1:
+                    a.tst_r(gd, gd, sf)
+                    return
+                elif _bitmask_imm(uval, bits) is not None:
+                    a.tst_i(gd, uval, sf)
+                    return
+            self._load(ins, src, T1, as_size=sz)
+            (a.cmp_r if m == "cmp" else a.tst_r)(gd, T1, sf)
+            return
+        self._load(ins, src, T1, as_size=sz)
         self._load(ins, dst, T0, as_size=sz)
         # stash unshifted result/operands before widening for flag semantics
-        if "P" in need or "A" in need or ins.addr in self.mat:
+        if stash:
             if m == "cmp":
                 a.sub_r(T2, T0, T1, 1)
             else:
@@ -2667,12 +2898,10 @@ class FunctionTranslator:
         if sh:
             a.lsl(T0, T0, sh, sf=0)
             a.lsl(T1, T1, sh, sf=0)
-        sf = 1 if sz == 8 else 0
         if m == "cmp":
             a.subs_r(31, T0, T1, sf)
         else:
             a.tst_r(T0, T1, sf)
-            self._clear_cv(ins)
         self._maybe_mkflags(ins)
 
     def _emit_incdec(self, ins):
@@ -2680,20 +2909,39 @@ class FunctionTranslator:
         op = ins.ops[0]
         sz = self._op_size(op)
         need = self.needed.get(ins.addr, set())
-        keep_c = "C" in need or ins.addr in self.mat
+        flaggy = bool(need) or ins.addr in self.mat
+        stash_ab = "A" in need or ins.addr in self.mat
+        sf = 1 if sz == 8 else 0
+        st = a.adds if ins.mnem == "inc" else a.subs
+        st_r = a.add if ins.mnem == "inc" else a.sub
+        if op[0] == "r" and not (len(op) > 3 and op[3]) and sz >= 4:
+            gd = GMAP[op[1]]
+            if stash_ab:
+                a.stur(gd, CTX_REG, CTX_A, size=8)    # original operand for AF
+                a.movz(T1, 1, 0)
+                a.stur(T1, CTX_REG, CTX_B, size=8)
+            (st if flaggy else st_r)(gd, gd, 1, sf)
+            self._stash_res(ins, gd)
+            self._maybe_mkflags(ins)
+            return
         self._load(ins, op, T0)
+        if stash_ab:
+            a.stur(T0, CTX_REG, CTX_A, size=8)
+            a.movz(T1, 1, 0)
+            a.stur(T1, CTX_REG, CTX_B, size=8)
         sh = (32 - sz * 8) if sz < 4 else 0
         if sh:
+            # widen first, so add (1 << sh) in the top bits of the 32-bit lane
             a.lsl(T0, T0, sh, sf=0)
-        if keep_c:
-            a.mrs_nzcv(GTMP)
-        (a.adds if ins.mnem == "inc" else a.subs)(T0, T0, 1, 1 if sz == 8 else 0)
-        if keep_c:
-            a.mrs_nzcv(T3)
-            a.bfi(T3, GTMP, 29, 1)
-            a.msr_nzcv(T3)
-        if sh:
+            a.movz(T2, 1, 0, sf=0)
+            a.lsl(T2, T2, sh, sf=0)
+            if flaggy:
+                (a.adds_r if ins.mnem == "inc" else a.subs_r)(T0, T0, T2, sf)
+            else:
+                (a.add_r if ins.mnem == "inc" else a.sub_r)(T0, T0, T2, sf)
             a.lsr(T0, T0, sh, sf=0)
+        else:
+            (st if flaggy else st_r)(T0, T0, 1, sf)
         self._store(ins, op, T0)
         self._stash_res(ins, T0)
         self._maybe_mkflags(ins)
@@ -2702,16 +2950,36 @@ class FunctionTranslator:
         a = self.asm
         op = ins.ops[0]
         sz = self._op_size(op)
+        need = self.needed.get(ins.addr, set())
+        flaggy = bool(need) or ins.addr in self.mat
+        sf = 1 if sz == 8 else 0
+        if op[0] == "r" and not (len(op) > 3 and op[3]) and sz >= 4:
+            gd = GMAP[op[1]]
+            if ins.mnem == "neg":
+                if "A" in need:                # NEG is 0 - dst: operands 0 (A) and dst (B)
+                    a.movz(T0, 0, 0, sf=0)
+                    a.stur(T0, CTX_REG, CTX_A, size=8)
+                    a.stur(gd, CTX_REG, CTX_B, size=8)
+                (a.subs_r if flaggy else a.sub_r)(gd, 31, gd, sf)
+                self._stash_res(ins, gd)
+                self._maybe_mkflags(ins)
+            else:
+                a.mvn(gd, gd, sf)              # 32-bit MVN zero-extends the result
+            return
         self._load(ins, op, T0)
         sh = (32 - sz * 8) if sz < 4 else 0
         if ins.mnem == "neg":
+            if "A" in need:
+                a.stur(T0, CTX_REG, CTX_A, size=8)
+                a.movz(T1, 0, 0, sf=0)
+                a.stur(T1, CTX_REG, CTX_B, size=8)
             if sh:
                 a.lsl(T0, T0, sh, sf=0)
-            a.subs_r(T0, 31, T0, 1 if sz == 8 else 0)
+            a.subs_r(T0, 31, T0, sf)
             if sh:
                 a.lsr(T0, T0, sh, sf=0)
         else:
-            a.mvn(T0, T0, 1 if sz == 8 else 0)
+            a.mvn(T0, T0, sf)
             if sz == 1:
                 a.uxtb(T0, T0)
             elif sz == 2:
@@ -2771,8 +3039,11 @@ class FunctionTranslator:
             if m == "sbb":
                 a.eor_i(T3, T3, 1, sf=0)
         a.cmp(T3, 1, sf=0)                      # arm C := prepared carry-in
-        self._load(ins, src, T1)
+        self._load(ins, src, T1, as_size=sz)
         self._load(ins, dst, T0)
+        if "A" in self.needed.get(ins.addr, set()) or ins.addr in self.mat:
+            a.stur(T0, CTX_REG, CTX_A, size=8)
+            a.stur(T1, CTX_REG, CTX_B, size=8)
         (a.adcs if m == "adc" else a.sbcs)(T0, T0, T1, sf)
         self._store(ins, dst, T0)
         self._stash_res(ins, T0)
@@ -2783,6 +3054,8 @@ class FunctionTranslator:
         a = self.asm
         m = ins.mnem
         dst, src = ins.ops
+        dreg = dst[0] == "r" and not (len(dst) > 3 and dst[3])
+        sreg = src[0] == "r" and not (len(src) > 3 and src[3])
         if m == "mov":
             if dst[0] == "r" and src[0] == "i" and dst[2] == 8 and src[2] == 4:
                 # C7 /0 form: the imm32 sign-extends into the 64-bit destination
@@ -2790,16 +3063,65 @@ class FunctionTranslator:
                 a.li(T0, v - (1 << 32) if v & 0x80000000 else v)
                 self._store(ins, dst, T0)
                 return
-            if dst[0] == "r" and src[0] == "r" and dst[2] == src[2] == 8:
+            if dreg and sreg and dst[2] == src[2] and dst[2] in (4, 8):
                 if GMAP[dst[1]] != GMAP[src[1]]:
-                    a.mov(GMAP[dst[1]], GMAP[src[1]])
+                    a.mov(GMAP[dst[1]], GMAP[src[1]], 1 if dst[2] == 8 else 0)
                 return
+            if dreg and src[0] == "i" and dst[2] in (4, 8):
+                bits = dst[2] * 8
+                a.li(GMAP[dst[1]], src[1] & ((1 << bits) - 1))
+                return
+            if dreg and src[0] == "m" and dst[2] in (4, 8) and self._op_size(src) == dst[2]:
+                self._mem_addr(src[1], ADDR_T)
+                a.ldr(GMAP[dst[1]], ADDR_T, 0, size=dst[2])    # 32-bit load zero-extends
+                return
+            if dst[0] == "m" and src[0] == "r" and not (len(src) > 3 and src[3]):
+                sz = src[2]
+                if sz in (1, 2, 4, 8) and self._op_size(dst) == sz:
+                    self._mem_addr(dst[1], ADDR_T)
+                    a.str(GMAP[src[1]], ADDR_T, 0, size=sz)
+                    return
             self._load(ins, src, T0)
             self._store(ins, dst, T0)
         elif m == "movzx":
+            if dreg and dst[2] in (4, 8):
+                gd = GMAP[dst[1]]
+                if src[0] == "r":
+                    gs = GMAP[src[1]]
+                    if len(src) > 3 and src[3]:
+                        a.ubfx(gd, gs, 8, 8)
+                    elif src[2] == 1:
+                        a.uxtb(gd, gs)
+                    elif src[2] == 2:
+                        a.uxth(gd, gs)
+                    else:
+                        a.mov(gd, gs, sf=0)
+                    return
+                if src[0] == "m":
+                    self._mem_addr(src[1], ADDR_T)
+                    a.ldr(gd, ADDR_T, 0, size=self._op_size(src))
+                    return
             self._load(ins, src, T0)
             self._store(ins, dst, T0)
         elif m == "movsx":
+            if dreg and dst[2] in (4, 8):
+                gd = GMAP[dst[1]]
+                tsf = 1 if dst[2] == 8 else 0
+                if src[0] == "r":
+                    gs = GMAP[src[1]]
+                    if len(src) > 3 and src[3]:
+                        a.sbfx(gd, gs, 8, 8, sf=tsf)
+                    elif src[2] == 1:
+                        a.sxtb(gd, gs, sf=tsf)
+                    elif src[2] == 2:
+                        a.sxth(gd, gs, sf=tsf)
+                    else:
+                        a.sxtw(gd, gs)
+                    return
+                if src[0] == "m":
+                    self._mem_addr(src[1], ADDR_T)
+                    a.ldr(gd, ADDR_T, 0, size=self._op_size(src), signed=True, target_sf=tsf)
+                    return
             if src[0] == "m":
                 self._mem_addr(src[1], ADDR_T)
                 a.ldr(T0, ADDR_T, 0, size=self._op_size(src), signed=True, target_sf=1)
@@ -2817,6 +3139,15 @@ class FunctionTranslator:
                     a.sxtw(T0, g)
             self._store(ins, dst, T0)
         elif m == "movsxd":
+            if dreg and dst[2] == 8:
+                gd = GMAP[dst[1]]
+                if sreg:
+                    a.sxtw(gd, GMAP[src[1]])
+                    return
+                if src[0] == "m":
+                    self._mem_addr(src[1], ADDR_T)
+                    a.ldr(gd, ADDR_T, 0, size=4, signed=True)
+                    return
             self._load(ins, src, T0)
             a.sxtw(T0, T0)
             self._store(ins, dst, T0)
@@ -2825,6 +3156,9 @@ class FunctionTranslator:
 
     def _emit_lea(self, ins):
         dst, src = ins.ops
+        if dst[0] == "r" and not (len(dst) > 3 and dst[3]) and dst[2] in (4, 8):
+            self._mem_addr(src[1], GMAP[dst[1]], 1 if dst[2] == 8 else 0)
+            return
         self._mem_addr(src[1], T0)
         self._store(ins, dst, T0)
 
@@ -2834,18 +3168,36 @@ class FunctionTranslator:
         m = ins.mnem
         if m == "push":
             op = ins.ops[0]
+            if op[0] == "r" and self._op_size(op) == 8:
+                a.str_pre(GMAP[op[1]], rsp, -8)     # stores rsp itself before the writeback
+                return
             self._load(ins, op, T0, as_size=8)
             a.str_pre(T0, rsp, -8)
         elif m == "pop":
+            op = ins.ops[0]
+            # ldr with writeback must not reuse the base register as its target
+            if op[0] == "r" and self._op_size(op) == 8 and op[1] != 4:
+                a.ldr_post(GMAP[op[1]], rsp, 8)
+                return
             a.ldr_post(T0, rsp, 8)
-            self._store(ins, ins.ops[0], T0)
+            self._store(ins, op, T0)
         elif m == "pushf":
-            self._mkflags(0)
+            prod = self.arm_path.get(ins.addr)
+            kind = self._producer_kind(prod) if prod is not None else None
+            if kind is not None:
+                self._mkflags(kind)
             a.ldur(T0, CTX_REG, CTX_EFLAGS, size=8)
             a.orr_i(T0, T0, 2, sf=0)
+            a.orr_i(T0, T0, 0x200, sf=0)          # IF is always set in user mode
             a.str_pre(T0, rsp, -8)
         elif m == "popf":
             a.ldr_post(T0, rsp, 8)
+            # arithmetic flags only; bits 1 and IF forced, reserved bits 3/5 cleared
+            a.movz(T1, 0x202, 0, sf=0)
+            for bit in (0, 2, 4, 6, 7, 11):
+                a.ubfx(T2, T0, bit, 1, sf=0)
+                a.bfi(T1, T2, bit, 1)
+            a.mov(T0, T1)
             a.stur(T0, CTX_REG, CTX_EFLAGS, size=8)
             # reflect SF/ZF/CF/OF into NZCV (x86-polarity C: consumers treat popf as add-kind)
             a.ubfx(T1, T0, 7, 1)
@@ -2906,9 +3258,87 @@ class FunctionTranslator:
         need = self.needed.get(ins.addr, set())
         flaggy = bool(need) or ins.addr in self.mat
         need_c = "C" in need or ins.addr in self.mat
+        need_v = "V" in need or ins.addr in self.mat
         if cnt[0] == "i":
             cval = (cnt[1] & 0x1F) if width < 64 else (cnt[1] & 0x3F)
             if cval == 0:
+                return
+            dreg = dst[0] == "r" and not (len(dst) > 3 and dst[3])
+            if dreg and sz >= 4:
+                # shift the guest register in place; T2 keeps the original for CF
+                gd = GMAP[dst[1]]
+                if flaggy:
+                    a.mov(T2, gd, sf)
+                if m in ("shl", "sal"):
+                    a.lsl(gd, gd, cval, sf)
+                elif m == "shr":
+                    a.lsr(gd, gd, cval, sf)
+                elif m == "sar":
+                    a.asr(gd, gd, cval, sf)
+                elif m == "ror":
+                    a.ror(gd, gd, cval, sf)
+                elif m == "rol":
+                    a.ror(gd, gd, width - cval, sf)
+                if flaggy:
+                    a.tst_r(gd, gd, sf)
+                    if need_c:
+                        self._shift_cf_imm(ins, m, cval, width, res=gd)
+                    if need_v:
+                        self._shift_of_imm(m, cval, width, res=gd)
+                        self._set_v(T3)
+                self._stash_res(ins, gd)
+                self._maybe_mkflags(ins)
+                return
+            if sz < 4:
+                # 8/16-bit operand: work on the compact low bits of a 32-bit
+                # register, truncate after each step and widen a copy for N/Z.
+                mask = (1 << width) - 1
+                sh = 32 - width
+                self._load(ins, dst, T0)
+                if m in ("rol", "ror"):
+                    # count is masked to 5 bits; r == 0 leaves the value but still
+                    # updates CF/OF on hardware, and rol uses r = width for that
+                    r = cval % width
+                    if m == "rol":
+                        r = width - r
+                    a.mov(T2, T0)
+                    a.lsr(T3, T0, r, sf=0)
+                    a.lsl(T0, T0, width - r, sf=0)
+                    a.orr_r(T0, T0, T3, sf=0)
+                    a.and_i(T0, T0, mask, sf=0)
+                    self._store(ins, dst, T0)
+                    if flaggy:
+                        a.lsl(T3, T0, sh, sf=0)
+                        a.tst_r(T3, T3, sf=0)
+                        if need_c:
+                            self._shift_cf_imm(ins, m, r, width, res=T0)
+                        if need_v:
+                            self._shift_of_imm(m, r, width, res=T0)
+                            self._set_v(T3)
+                    self._stash_res(ins, T0)
+                    self._maybe_mkflags(ins)
+                    return
+                if m == "sar":
+                    (a.sxtb if width == 8 else a.sxth)(T0, T0, sf=0)
+                a.mov(T2, T0)
+                if m in ("shl", "sal"):
+                    a.lsl(T0, T0, cval, sf=0)
+                elif m == "shr":
+                    a.lsr(T0, T0, cval, sf=0)
+                else:
+                    a.asr(T0, T0, cval, sf=0)
+                a.and_i(T0, T0, mask, sf=0)
+                self._store(ins, dst, T0)
+                if flaggy:
+                    a.lsl(T3, T0, sh, sf=0)
+                    a.tst_r(T3, T3, sf=0)
+                    if need_c:
+                        self._shift_cf_imm(ins, m, cval, width, res=T0)
+                    if need_v:
+                        self._shift_of_imm(m, cval, width, res=T0)
+                        self._set_v(T3)
+                self._stash_res(ins, T0)
+                self._maybe_mkflags(ins)
                 return
             self._load(ins, dst, T0)
             a.mov(T2, T0)  # original for CF
@@ -2927,36 +3357,83 @@ class FunctionTranslator:
                 res = GMAP[dst[1]] if dst[0] == "r" and self._op_size(dst) >= 4 else T0
                 a.tst_r(res, res, sf)
                 if need_c:
-                    self._shift_cf_imm(ins, m, cval, width)
+                    self._shift_cf_imm(ins, m, cval, width, res=res)
+                if need_v:
+                    self._shift_of_imm(m, cval, width, res=res)
+                    self._set_v(T3)
             self._stash_res(ins, T0)
             self._maybe_mkflags(ins)
             return
         # variable count in cl
-        self._load(ins, dst, T0)
-        a.mov(T2, T0)
+        dreg = dst[0] == "r" and not (len(dst) > 3 and dst[3])
+        direct = dreg and sz >= 4
+        small = sz < 4
+        res = GMAP[dst[1]] if direct else T0
+        orig = T2
+        if direct:
+            gd = GMAP[dst[1]]
+            if flaggy:
+                a.mov(T2, gd, sf)
+        else:
+            self._load(ins, dst, T0)
+            if small and m == "sar":
+                (a.sxtb if width == 8 else a.sxth)(T0, T0, sf=0)
+            a.mov(T2, T0)
         a.mov(T1, GMAP[1], sf=0)
-        a.and_i(T1, T1, 0x3F if width == 64 else 0x1F, sf=0)
+        cmask = 0x3F if width == 64 else 0x1F
+        a.and_i(T1, T1, cmask, sf=0)
         skip = self._skip_lbl()
         a.cbz(T1, skip, sf=0)
-        if m in ("shl", "sal"):
-            a.lslv(T0, T0, T1, sf)
-        elif m == "shr":
-            a.lsrv(T0, T0, T1, sf)
-        elif m == "sar":
-            a.asrv(T0, T0, T1, sf)
-        elif m == "ror":
-            a.rorv(T0, T0, T1, sf)
-        elif m == "rol":
-            a.movz(T3, width, 0, sf=0)
-            a.sub_r(T3, T3, T1, sf=0)
-            a.rorv(T0, T0, T3, sf)
-        self._store(ins, dst, T0)
+        if small:
+            mask = (1 << width) - 1
+            sh = 32 - width
+            if m in ("shl", "sal"):
+                a.lslv(T0, T0, T1, sf=0)
+                a.and_i(T0, T0, mask, sf=0)
+            elif m == "shr":
+                a.lsrv(T0, T0, T1, sf=0)
+                a.and_i(T0, T0, mask, sf=0)
+            elif m == "sar":
+                a.asrv(T0, T0, T1, sf=0)
+                a.and_i(T0, T0, mask, sf=0)
+            else:                         # rol/ror within the low width bits
+                a.and_i(T1, T1, width - 1, sf=0)
+                if m == "rol":
+                    a.movz(T3, width, 0, sf=0)
+                    a.sub_r(T1, T3, T1, sf=0)   # rol k == ror (width - k)
+                a.lsrv(T3, T0, T1, sf=0)
+                a.movz(T2, width, 0, sf=0)
+                a.sub_r(T2, T2, T1, sf=0)
+                a.lslv(T0, T0, T2, sf=0)
+                a.orr_r(T0, T0, T3, sf=0)
+                a.and_i(T0, T0, mask, sf=0)
+        else:
+            if m in ("shl", "sal"):
+                a.lslv(res, res, T1, sf)
+            elif m == "shr":
+                a.lsrv(res, res, T1, sf)
+            elif m == "sar":
+                a.asrv(res, res, T1, sf)
+            elif m == "ror":
+                a.rorv(res, res, T1, sf)
+            elif m == "rol":
+                a.movz(T3, width, 0, sf=0)
+                a.sub_r(T3, T3, T1, sf=0)
+                a.rorv(res, res, T3, sf)
+        if not direct:
+            self._store(ins, dst, T0)
         if flaggy:
-            res = GMAP[dst[1]] if dst[0] == "r" and self._op_size(dst) >= 4 else T0
-            a.tst_r(res, res, sf)
+            if small:
+                a.lsl(T3, T0, sh, sf=0)
+                a.tst_r(T3, T3, sf=0)
+            else:
+                a.tst_r(res, res, sf)
             if need_c:
-                self._shift_cf_var(ins, m, width)
-        self._stash_res(ins, T0)
+                self._shift_cf_var(ins, m, width, res=res, orig=orig)
+            if need_v:
+                self._shift_of_var(m, width, res)
+                self._set_v(T3)
+        self._stash_res(ins, res)
         self._maybe_mkflags(ins)
         a.label(skip)
 
@@ -2967,34 +3444,96 @@ class FunctionTranslator:
         a.bfi(GTMP, bit_reg, 29, 1)
         a.msr_nzcv(GTMP)
 
-    def _shift_cf_imm(self, ins, m, cval, width):
+    def _set_v(self, bit_reg):
+        """Insert bit0 of bit_reg into arm V, keeping N/Z/C."""
         a = self.asm
-        if cval >= width:
+        a.mrs_nzcv(GTMP)
+        a.bfi(GTMP, bit_reg, 28, 1)
+        a.msr_nzcv(GTMP)
+
+    def _shift_of_imm(self, m, cval, width, res, orig=T2):
+        """Leave x86 OF for a shift/rotate by immediate count in T3 (0 if undefined).
+        orig (T2) must still hold the unshifted operand."""
+        a = self.asm
+        csf = 1 if width == 64 else 0
+        top = width - 1
+        if m == "sar" or (m == "shr" and cval != 1):
+            a.movz(T3, 0, 0, sf=0)
+            return
+        if m in ("shl", "sal"):
+            # OF = MSB(result) ^ CF, for every count (hardware behaviour)
+            a.ubfx(T3, res, top, 1, sf=csf)
+            if cval > width:
+                a.movz(GTMP, 0, 0, sf=0)
+            else:
+                a.ubfx(GTMP, orig, width - cval, 1, sf=csf)   # last bit shifted out
+            a.eor_r(T3, T3, GTMP, sf=0)
+        elif m == "shr":
+            a.ubfx(T3, orig, top, 1, sf=csf)      # MSB of the original operand
+        elif m == "ror":
+            a.ubfx(T3, res, top, 1, sf=csf)       # MSB(result) ^ next MSB
+            a.ubfx(GTMP, res, top - 1, 1, sf=csf)
+            a.eor_r(T3, T3, GTMP, sf=0)
+        else:                                   # rol: MSB(res) ^ CF (= res bit 0)
+            a.ubfx(T3, res, top, 1, sf=csf)
+            a.ubfx(GTMP, res, 0, 1, sf=0)
+            a.eor_r(T3, T3, GTMP, sf=0)
+
+    def _shift_of_var(self, m, width, res):
+        """OF for a count-in-CL shift/rotate (count in T1).\n
+        Shifts: defined for count 1 only, else 0. Rotates: the hardware keeps\n
+        applying the count-1 formula for any count."""
+        a = self.asm
+        csf = 1 if width == 64 else 0
+        if m in ("shl", "sal"):
+            # OF = MSB(result) ^ CF for every count; CF = orig bit (width - count)
+            a.movz(T3, width, 0, sf=0)
+            a.sub_r(T3, T3, T1, sf=0)
+            a.lsrv(T3, T2, T3, sf=csf)
+            a.and_i(T3, T3, 1, sf=0)
+            a.ubfx(GTMP, res, width - 1, 1, sf=csf)
+            a.eor_r(T3, T3, GTMP, sf=0)
+            return
+        self._shift_of_imm(m, 1, width, res)
+        if m in ("shr", "sar"):
+            a.sub(T2, T1, 1, sf=0)
+            skip = self._skip_lbl()
+            a.cbz(T2, skip, sf=0)
+            a.movz(T3, 0, 0, sf=0)
+            a.label(skip)
+
+    def _shift_cf_imm(self, ins, m, cval, width, res=T0):
+        a = self.asm
+        csf = 1 if width == 64 else 0           # 64-bit shifts read bits 32..63 too
+        if cval > width and m in ("shl", "sal", "shr"):
             a.movz(T3, 0, 0, sf=0)
         elif m in ("shl", "sal"):
-            a.ubfx(T3, T2, width - cval, 1, sf=0)
+            # cval == width -> bit 0 (only possible for 8/16-bit operands)
+            a.ubfx(T3, T2, width - cval, 1, sf=csf)
         elif m in ("shr", "sar"):
-            a.ubfx(T3, T2, cval - 1, 1, sf=0)
+            # T2 is zero-extended for shr and sign-extended for sar
+            a.ubfx(T3, T2, cval - 1, 1, sf=csf)
         elif m == "rol":
-            a.and_i(T3, T0, 1, sf=0)
+            a.and_i(T3, res, 1, sf=0)           # CF = result bit 0 for both widths
         elif m == "ror":
-            a.ubfx(T3, T0, width - 1, 1, sf=0)
+            a.ubfx(T3, res, width - 1, 1, sf=csf)
         self._set_cf(T3)
 
-    def _shift_cf_var(self, ins, m, width):
+    def _shift_cf_var(self, ins, m, width, res=T0, orig=T2):
         a = self.asm
-        # count in T1, original in T2, result in T0
+        csf = 1 if width == 64 else 0
+        # count in T1, original in orig, result in res
         if m in ("shl", "sal"):
             a.movz(T3, width, 0, sf=0)
             a.sub_r(T3, T3, T1, sf=0)
-            a.lsrv(T3, T2, T3, sf=0)
+            a.lsrv(T3, orig, T3, sf=csf)
         elif m in ("shr", "sar"):
             a.sub(T3, T1, 1, sf=0)
-            a.lsrv(T3, T2, T3, sf=0)
+            a.lsrv(T3, orig, T3, sf=csf)
         elif m == "rol":
-            a.mov(T3, T0, sf=0)
+            a.mov(T3, res, sf=0)
         elif m == "ror":
-            a.lsr(T3, T0, width - 1, sf=0)
+            a.lsr(T3, res, width - 1, sf=csf)
         a.and_i(T3, T3, 1, sf=0)
         self._set_cf(T3)
 
@@ -3011,15 +3550,20 @@ class FunctionTranslator:
                 a.li(T1, ins.ops[2][1])
             else:
                 self._load(ins, dst, T1)
-            a.mul(T0, T1, T0, sf)
+            need_cv = "C" in need or "V" in need or ins.addr in self.mat
+            if sf:
+                if need_cv:
+                    a.smulh(T2, T1, T0)          # high half from the original operands
+                a.mul(T0, T1, T0, sf)
+            elif need_cv:
+                a.smaddl(T2, T1, T0, 31)         # full 64-bit signed product
+                a.mov(T0, T2, sf=0)              # low 32 bits, zero-extended
+                a.asr(T2, T2, 32)                # high 32 bits
+            else:
+                a.mul(T0, T1, T0, sf)
             self._store(ins, dst, T0)
-            if "C" in need or "V" in need or ins.addr in self.mat:
+            if need_cv:
                 # CF=OF = (high half of product != sign extension of result)
-                if sf:
-                    a.smulh(T2, T1, T0)
-                else:
-                    a.smaddl(T2, T1, T0, 31)
-                    a.asr(T2, T2, 32)
                 res = GMAP[dst[1]] if dst[0] == "r" else T0
                 a.asr(T3, res, 63 if sf else 31, sf)
                 a.cmp_r(T2, T3, sf)          # eq -> no overflow -> C=V=0
@@ -3030,6 +3574,7 @@ class FunctionTranslator:
                 a.bfi(GTMP, T3, 28, 1)            # V
                 a.bfi(GTMP, T3, 29, 1)            # C
                 a.msr_nzcv(GTMP)
+                self._maybe_mkflags(ins)
             return
         if m in ("mul", "imul") and len(ins.ops) == 1:
             src = ins.ops[0]
@@ -3054,6 +3599,7 @@ class FunctionTranslator:
                 a.bfi(GTMP, T3, 28, 1)
                 a.bfi(GTMP, T3, 29, 1)
                 a.msr_nzcv(GTMP)
+                self._maybe_mkflags(ins)
             return
         if m in ("div", "idiv") and len(ins.ops) == 1:
             src = ins.ops[0]
@@ -3121,6 +3667,10 @@ class FunctionTranslator:
         a = self.asm
         rsi, rdi, rcx = GMAP[6], GMAP[7], GMAP[1]
         rep = ins.rep  # f3 = repe/repz, f2 = repne
+        need = self.needed.get(ins.addr, set())
+        stash_ab = "A" in need or ins.addr in self.mat
+        stash_res = "P" in need or stash_ab
+        in_mat = ins.addr in self.mat
         top = self._skip_lbl()
         done = self._skip_lbl()
         if rep:
@@ -3130,6 +3680,12 @@ class FunctionTranslator:
             a.ldr(T0, rdi, 0, size=sz)
             a.add(rdi, rdi, sz)
             a.mov(T1, GMAP[0], sf=0 if sz < 8 else 1)
+            if stash_res:
+                a.sub_r(T2, T1, T0, 1)
+                a.stur(T2, CTX_REG, CTX_RES, size=8)
+            if stash_ab:
+                a.stur(T1, CTX_REG, CTX_A, size=8)
+                a.stur(T0, CTX_REG, CTX_B, size=8)
             if sz < 8:
                 sh = 32 - sz * 8
                 a.lsl(T0, T0, sh, sf=0)
@@ -3140,11 +3696,20 @@ class FunctionTranslator:
             a.add(rsi, rsi, sz)
             a.ldr(T1, rdi, 0, size=sz)
             a.add(rdi, rdi, sz)
+            if stash_res:
+                a.sub_r(T2, T0, T1, 1)
+                a.stur(T2, CTX_REG, CTX_RES, size=8)
+            if stash_ab:
+                a.stur(T0, CTX_REG, CTX_A, size=8)
+                a.stur(T1, CTX_REG, CTX_B, size=8)
             if sz < 8:
                 sh = 32 - sz * 8
                 a.lsl(T0, T0, sh, sf=0)
                 a.lsl(T1, T1, sh, sf=0)
             a.subs_r(31, T0, T1, 0 if sz < 8 else 1)
+        if in_mat:
+            # arm C stays borrow-polarity (sub-kind) so in-block arm consumers stay valid
+            self._mkflags(1, _flag_mask("NZCVPA"))
         if rep:
             a.sub(rcx, rcx, 1)
             a.cbz(rcx, done)
@@ -3163,18 +3728,29 @@ class FunctionTranslator:
                 a.b("rt_dispatch")
             return
         if ins.cc == "jcxz":
-            a.cbz(GMAP[1], self._target_lbl(ins.ops[0][1]), sf=0)
+            # default address size is 64 (RCX); a 67 prefix selects ECX
+            a.cbz(GMAP[1], self._target_lbl(ins.ops[0][1]), sf=0 if ins.addrsize else 1)
             return
         if ins.cc in ("loop", "loope", "loopne"):
-            a.sub(GMAP[1], GMAP[1], 1)
+            asf = 0 if ins.addrsize else 1      # 67 prefix: 32-bit counter (ECX)
             if ins.cc == "loop":
-                a.cbnz(GMAP[1], self._target_lbl(ins.ops[0][1]))
+                a.sub(GMAP[1], GMAP[1], 1, asf)
+                a.cbnz(GMAP[1], self._target_lbl(ins.ops[0][1]), asf)
+                return
+            # loope/loopne test ZF before rcx is decremented (NZCV is not touched)
+            prod = self.arm_path.get(ins.addr)
+            if prod is not None and "Z" in FLAG_WRITERS.get(prod.mnem, ""):
+                a.cset(T3, "eq" if ins.cc == "loope" else "ne", sf=0)
             else:
-                skip = self._skip_lbl()
-                a.cbz(GMAP[1], skip)
-                a.bcond("eq" if ins.cc == "loope" else "ne",
-                        self._target_lbl(ins.ops[0][1]))
-                a.label(skip)
+                a.ldr(T3, CTX_REG, CTX_EFLAGS, size=4)
+                a.ubfx(T3, T3, 6, 1, sf=0)
+                if ins.cc == "loopne":
+                    a.eor_i(T3, T3, 1, sf=0)
+            a.sub(GMAP[1], GMAP[1], 1, asf)
+            skip = self._skip_lbl()
+            a.cbz(GMAP[1], skip, asf)
+            a.cbnz(T3, self._target_lbl(ins.ops[0][1]), sf=0)
+            a.label(skip)
             return
         self._emit_jcc(ins)
 
@@ -3801,6 +4377,94 @@ class FunctionTranslator:
         a.neon_uaddlp(VTMP, VTMP, "4s")
         a.neon_mov(dstv, VTMP)
 
+    def _emit_dp(self, ins, dstv, src, dbl):
+        """dpps/dppd: imm8[7:4] masks the products, imm8[3:0] the result lanes.
+
+        A cleared product bit contributes +0.0 instead of a product (the operands are
+        masked off before the multiply, so NaN/Inf in a disabled lane cannot leak).
+        The enabled products are added in the x86 order ((p0+p1)+(p2+p3) for dpps,
+        p0+p1 for dppd). A cleared result-lane bit writes +0.0.
+        """
+        a = self.asm
+        imm = ins.ops[2][1] & 0xFF
+        unit = 8 if dbl else 4
+        n = 16 // unit
+        pmask = (imm >> 4) & ((1 << n) - 1)
+        smask = imm & ((1 << n) - 1)
+        if pmask == 0 or smask == 0:
+            a.movi_zero(dstv)
+            return
+        srcv = self._sse_src(ins, src, 16)
+        pbytes = bytearray()
+        for lane in range(n):
+            pbytes += b"\xff" * unit if (pmask >> lane) & 1 else b"\x00" * unit
+        self._vconst(VTMP2, bytes(pbytes))
+        a.neon_and(VTMP3, srcv, VTMP2)      # read src before VTMP is overwritten
+        a.neon_and(VTMP, dstv, VTMP2)
+        a.fmul_v(VTMP, VTMP, VTMP3, dbl)
+        if not dbl:
+            a.neon_rev64(VTMP2, VTMP, "4s", True)   # [p1, p0, p3, p2]
+            a.fadd_v(VTMP, VTMP, VTMP2, False)       # [p0+p1, .., p2+p3, ..]
+            a.ext(VTMP2, VTMP, VTMP, 8)              # [p2+p3, .., p0+p1, ..]
+            a.fadd_v(VTMP, VTMP, VTMP2, False)       # (p0+p1)+(p2+p3) in every lane
+        else:
+            a.ext(VTMP2, VTMP, VTMP, 8)              # [p1, p0]
+            a.fadd_v(VTMP, VTMP, VTMP2, True)        # p0+p1 in both lanes
+        sbytes = bytearray()
+        for lane in range(n):
+            sbytes += b"\xff" * unit if (smask >> lane) & 1 else b"\x00" * unit
+        self._vconst(VTMP2, bytes(sbytes))
+        a.neon_and(dstv, VTMP, VTMP2)
+
+    def _emit_mpsadbw(self, ins, dstv, src, imm):
+        """66 0F 3A 42: eight sliding 4-byte SADs. imm8[1:0] is the source byte offset,
+        imm8[2] the destination start (0 or 4 bytes); imm8[7:3] are ignored. Result word k
+        is the SAD of src[off..off+3] against dst[start+k..start+k+3], k = 0..7."""
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        soff = imm & 3
+        start = 4 if imm & 4 else 0
+        a.ext(VTMP3, srcv, srcv, soff)              # low 4 bytes = src[soff..soff+3]
+        a.neon_umov(T0, VTMP3, 4, 0)
+        a.neon_dup_gpr(VTMP2, T0, 4)                # the four source bytes in every dword
+        # result words 0..3 (destination windows k = 0..3)
+        self._vconst(VTMP7, bytes(start + j // 4 + j % 4 for j in range(16)))
+        a.tbl(VTMP4, dstv, VTMP7)                   # dword k = dst bytes start+k..start+k+3
+        a.neon_uabd(VTMP5, VTMP4, VTMP2, "16b")
+        a.neon_uaddlp(VTMP5, VTMP5, "16b")
+        a.neon_uaddlp(VTMP5, VTMP5, "8h")           # four dword SADs
+        a.neon_xtn(VTMP4, VTMP5, 1, False)          # words 0..3 in the low 64 bits
+        # result words 4..7 (destination windows k = 4..7)
+        self._vconst(VTMP7, bytes(start + 4 + j // 4 + j % 4 for j in range(16)))
+        a.tbl(VTMP5, dstv, VTMP7)
+        a.neon_uabd(VTMP6, VTMP5, VTMP2, "16b")
+        a.neon_uaddlp(VTMP6, VTMP6, "16b")
+        a.neon_uaddlp(VTMP6, VTMP6, "8h")
+        a.neon_xtn(VTMP5, VTMP6, 1, False)          # words 4..7 in the low 64 bits
+        a.ins_elem(dstv, VTMP4, size=8, dst_lane=0)
+        a.ins_elem(dstv, VTMP5, size=8, dst_lane=1)
+
+    def _emit_phminposuw(self, ins, dstv, src):
+        """66 0F 38 41: min of the 8 unsigned words of src (only); dst = {index<<16 | min},
+        bits 127:19 zero. A tie keeps the lowest index (like x86). No flag-setting
+        instruction is used, so an arm-NZCV flag chain across this x86 insn stays intact."""
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        a.neon_uminv(VTMP2, srcv, "8h")             # min of the 8 words in lane 0
+        a.neon_dup_elem(VTMP2, VTMP2, 2, 0)         # broadcast the min to all 8 words
+        a.neon_cmeq(VTMP3, srcv, VTMP2, "8h")       # 0xFFFF where a word equals the min
+        self._vconst(VTMP4, struct.pack("<8H", 0, 1, 2, 3, 4, 5, 6, 7))
+        self._vconst(VTMP5, b"\xff" * 16)
+        a.neon_bsl(VTMP3, VTMP4, VTMP5)             # equal ? lane index : 0xFFFF
+        a.neon_uminv(VTMP3, VTMP3, "8h")            # lowest equal index in lane 0
+        a.neon_umov(T1, VTMP3, 2, 0)
+        a.neon_umov(T0, VTMP2, 2, 0)
+        a.lsl(T1, T1, 16, sf=0)
+        a.orr_r(T1, T1, T0, sf=0)
+        a.movi_zero(VTMP2)
+        a.neon_ins_gpr(VTMP2, T1, 4, 0)
+        a.neon_mov(dstv, VTMP2)
+
     def _emit_phaddsub(self, ins, dstv, src):
         a = self.asm
         m = ins.mnem
@@ -4162,6 +4826,15 @@ class FunctionTranslator:
         if m == "psadbw":
             self._emit_psadbw(ins, dstv, src)
             return
+        if m in ("dpps", "dppd"):
+            self._emit_dp(ins, dstv, src, m == "dppd")
+            return
+        if m == "mpsadbw":
+            self._emit_mpsadbw(ins, dstv, src, ops[2][1] & 0xFF)
+            return
+        if m == "phminposuw":
+            self._emit_phminposuw(ins, dstv, src)
+            return
         if m in ("phaddw", "phaddd", "phaddsw", "phsubw", "phsubd", "phsubsw"):
             self._emit_phaddsub(ins, dstv, src)
             return
@@ -4186,6 +4859,8 @@ class FunctionTranslator:
         a.neon_cnt(VTMP, VTMP)
         a.neon_addv(VTMP2, VTMP, "16b")
         a.neon_umov(T0, VTMP2, 1, 0)
+        a.stur(31, CTX_REG, CTX_A, size=8)     # AF = 0 for rt_mkflags pushf/lahf path
+        a.stur(31, CTX_REG, CTX_B, size=8)
         # POPCNT sets ZF from the result and clears CF, PF, AF, OF, SF.
         a.tst_r(T0, T0, sf=0)              # arm Z = (T0 == 0), C = V = N = 0
         a.cset(T1, "eq", sf=0)
@@ -4253,10 +4928,27 @@ class FunctionTranslator:
         a = self.asm
         op = ins.ops[0]
         tl, dl = self._skip_lbl(), self._skip_lbl()
+        if ins.cc not in ("p", "np") and self._producer_ok(ins):
+            cond = self._arm_cond(ins.cc, self.arm_path[ins.addr].mnem)
+            if isinstance(cond, str) and cond != "al":
+                # CSET writes 0/1 directly from arm NZCV; no branch needed
+                if op[0] == "r" and op[2] >= 4:
+                    a.cset(GMAP[op[1]], cond, sf=0)
+                else:
+                    a.cset(T0, cond, sf=0)
+                    self._store(ins, op, T0)
+                return
+            if cond == "al" or cond is None:
+                if op[0] == "r" and op[2] >= 4:
+                    g = GMAP[op[1]]
+                    a.movz(g, 1 if cond == "al" else 0, 0, sf=0)
+                    return
+                a.movz(T0, 1 if cond == "al" else 0, 0, sf=0)
+                self._store(ins, op, T0)
+                return
         if ins.cc in ("p", "np"):
             self._parity_jcc(ins, tl)
         elif self._producer_ok(ins):
-            cond = self._arm_cond(ins.cc, self.arm_path[ins.addr].mnem)
             self._cond_branch(cond, tl)
         else:
             self._ctx_jcc(ins.cc, tl)
@@ -4272,20 +4964,34 @@ class FunctionTranslator:
         dst, src = ins.ops
         if dst[0] != "r":
             raise UnhandledInsn(ins, "cmov to memory")
-        self._load(ins, src, T0)
         g = GMAP[dst[1]]
-        sf = 1 if self._op_size(dst) == 8 else 0
+        sz = self._op_size(dst)
+        sf = 1 if sz == 8 else 0
         if ins.cc not in ("p", "np") and self._producer_ok(ins):
             cond = self._arm_cond(ins.cc, self.arm_path[ins.addr].mnem)
             if cond == "al":
-                a.mov(g, T0, sf)
+                if src[0] == "r" and src[2] == sz and sz >= 4:
+                    a.mov(g, GMAP[src[1]], sf)
+                else:
+                    self._load(ins, src, T0)
+                    a.mov(g, T0, sf)
                 return
             if cond is None:
                 return
             if isinstance(cond, str):
-                self._load(ins, dst, T1, as_size=self._op_size(dst))
+                # CSEL keeps the destination in place: csel g, source, g, cond
+                if sz >= 4:
+                    if src[0] == "r" and src[2] == sz:
+                        a.csel(g, GMAP[src[1]], g, cond, sf)
+                    else:
+                        self._load(ins, src, T0)
+                        a.csel(g, T0, g, cond, sf)
+                    return
+                self._load(ins, src, T0)
+                self._load(ins, dst, T1, as_size=sz)
                 a.csel(g, T0, T1, cond, sf)
                 return
+        self._load(ins, src, T3)        # T0/T1 are used by the condition tests
         tl = self._skip_lbl()
         done = self._skip_lbl()
         if ins.cc in ("p", "np"):
@@ -4296,7 +5002,7 @@ class FunctionTranslator:
             self._ctx_jcc(ins.cc, tl)
         a.b(done)
         a.label(tl)
-        a.mov(g, T0, sf)
+        a.mov(g, T3, sf)
         a.label(done)
 
     def translate(self):
@@ -4353,42 +5059,49 @@ def emit_rt(a: Asm, table_va, bare_metal=False, ctx_va=None):
     a.br(0)
     a.label("rt_miss")
     a.brk(1)
-    # rt_mkflags: x0=kind (0 add,1 sub,2 logic); NZCV + ctx -> ctx.eflags.
-    # clobbers x0-x4,x30; PRESERVES NZCV (saved in x5).
+    # rt_mkflags: x0=kind (0 add,1 sub,2 logic), x1=x86 eflags bit mask; NZCV + ctx -> ctx.eflags.
+    # clobbers x0-x4,x6,x7,x30; PRESERVES NZCV (saved in x5).
     a.label("rt_mkflags")
     a.mrs_nzcv(5)
-    a.mrs_nzcv(1)
-    a.ubfx(2, 1, 31, 1)
-    a.lsl(2, 2, 7)
-    a.ubfx(3, 1, 30, 1)
+    a.mrs_nzcv(2)
+    a.ubfx(6, 2, 31, 1)          # SF
+    a.lsl(6, 6, 7)
+    a.ubfx(3, 2, 30, 1)          # ZF
     a.lsl(3, 3, 6)
-    a.orr_r(2, 2, 3)
-    a.ubfx(3, 1, 28, 1)
+    a.orr_r(6, 6, 3)
+    a.ubfx(3, 2, 28, 1)          # OF
     a.lsl(3, 3, 11)
-    a.orr_r(2, 2, 3)
-    a.ubfx(3, 1, 29, 1)          # arm C
+    a.orr_r(6, 6, 3)
+    a.ubfx(3, 2, 29, 1)          # arm C
     a.eor_i(4, 3, 1, sf=0)
     a.cmp(0, 1, sf=0)
     a.csel(3, 4, 3, "eq", sf=0)  # kind==sub -> invert to x86 borrow
     a.cmp(0, 2, sf=0)
     a.csel(3, 31, 3, "eq", sf=0) # kind==logic -> CF=0
-    a.orr_r(2, 2, 3)
+    a.orr_r(6, 6, 3)
     a.ldur(3, CTX_REG, CTX_RES, size=8)
     a.eor_shift(3, 3, 3, 1, 4, sf=0)
     a.eor_shift(3, 3, 3, 1, 2, sf=0)
     a.eor_shift(3, 3, 3, 1, 1, sf=0)
     a.and_i(3, 3, 1, sf=0)
-    a.eor_i(3, 3, 1, sf=0)
+    a.eor_i(3, 3, 1, sf=0)       # PF
     a.lsl(3, 3, 2)
-    a.orr_r(2, 2, 3)
+    a.orr_r(6, 6, 3)
     a.ldur(3, CTX_REG, CTX_A, size=8)
     a.ldur(4, CTX_REG, CTX_B, size=8)
     a.eor_r(3, 3, 4)
     a.ldur(4, CTX_REG, CTX_RES, size=8)
     a.eor_r(3, 3, 4)
-    a.and_i(3, 3, 0x10, sf=0)
-    a.orr_r(2, 2, 3)
-    a.str(2, CTX_REG, CTX_EFLAGS, size=4)
+    a.and_i(3, 3, 0x10, sf=0)    # AF
+    a.cmp(0, 2, sf=0)
+    a.csel(3, 31, 3, "eq", sf=0) # kind==logic -> AF=0
+    a.orr_r(6, 6, 3)
+    # merge: ctx.eflags = (old & ~mask) | (new & mask); x1 = x86 bit mask
+    a.ldr(7, CTX_REG, CTX_EFLAGS, size=4)
+    a.bic_r(7, 7, 1, sf=0)
+    a.and_r(6, 6, 1, sf=0)
+    a.orr_r(7, 7, 6, sf=0)
+    a.str(7, CTX_REG, CTX_EFLAGS, size=4)
     a.msr_nzcv(5)
     a.ret(LINK)
     if bare_metal:
@@ -4566,6 +5279,8 @@ def build_test_kernel(code, guest_va, rw_base=KERNEL_RW, rx_base=KERNEL_BASE):
         s.msr_sctlr_el1(GTMP)
         s.isb()
         s.li(CTX_REG, rw_base)
+        s.movz(0, 0x246, 0, sf=0)          # starting EFLAGS: ZF|PF|IF|bit1, as the native oracle starts
+        s.str(0, CTX_REG, 0, size=4)
         s.li(GMAP[4], rw_base + 0x8000)
         s.str(31, GMAP[4], 0)              # guest stack top: sentinel ret -> pc 0
         s.li(0, 0x20026)
@@ -4607,25 +5322,132 @@ QEMU_BIN = os.environ.get(
     else "qemu-system-aarch64")
 
 
-def run_kernel(code, guest_va=0x46000000, timeout=15):
-    """Build + run under qemu-system-aarch64 semihosting.
+_HLT_F000 = 0xD45E0000
+_UC_RAM_BASE = 0x40000000          # qemu virt RAM window the kernel image is linked for
+_UC_RAM_SIZE = 0x08000000
+_UC_MAX_INSNS = 20_000_000
 
-    Semihosting output lands on stderr with -serial stdio; returns
-    (stderr_bytes, translator)."""
-    import subprocess
-    import tempfile
-    img, tr = build_test_kernel(code, guest_va)
-    with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as f:
-        f.write(img)
-        path = f.name
+
+def find_qemu():
+    """Absolute path of qemu-system-aarch64, or None when QEMU is not installed.
+
+    Order: QEMU_AARCH64 (or the default binary name) when that path exists, PATH, beside a
+    frozen vice-recomp.exe, then the default Windows install folder.
+    """
+    if os.path.exists(QEMU_BIN):
+        return QEMU_BIN
+    found = shutil.which(QEMU_BIN)
+    if found:
+        return found
+    candidates = []
+    if getattr(sys, "frozen", False):
+        candidates.append(os.path.join(os.path.dirname(os.path.abspath(sys.executable)),
+                                       "qemu-system-aarch64.exe" if os.name == "nt" else "qemu-system-aarch64"))
+    if os.name == "nt":
+        candidates.append(os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "qemu",
+                                       "qemu-system-aarch64.exe"))
+    for cand in candidates:
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def run_image_unicorn(img, timeout_us=15_000_000, max_insn=_UC_MAX_INSNS):
+    """Run a flat kernel image (from build_test_kernel) on Unicorn's arm64 CPU.
+
+    Needs the optional `unicorn` package; the rest of this file stays standard library only.
+    Returns the semihosting output bytes (the "R=xxxxxxxx" line)."""
     try:
-        p = subprocess.run(
-            [QEMU_BIN, "-M", "virt", "-cpu", "cortex-a53", "-kernel", path,
-             "-semihosting", "-nographic", "-monitor", "none", "-serial", "stdio"],
-            capture_output=True, timeout=timeout)
-        return p.stderr + p.stdout, tr
-    finally:
-        os.unlink(path)
+        from unicorn import Uc, UC_ARCH_ARM64, UC_MODE_ARM, UC_HOOK_CODE, UcError
+        from unicorn.arm64_const import UC_ARM64_REG_PC, UC_ARM64_REG_X0, UC_ARM64_REG_X1
+    except ImportError as e:
+        if getattr(sys, "frozen", False):
+            raise RuntimeError(
+                "no arm64 runner: --run needs qemu-system-aarch64; install QEMU for Windows "
+                "(https://www.qemu.org/download/) and put it on PATH, set QEMU_AARCH64 to its path, "
+                "or copy it next to vice-recomp.exe") from e
+        raise RuntimeError("no arm64 runner available: install qemu-system-aarch64, or the "
+                           "unicorn module (pip install unicorn)") from e
+    mu = Uc(UC_ARCH_ARM64, UC_MODE_ARM)
+    mu.mem_map(_UC_RAM_BASE, _UC_RAM_SIZE)
+    mu.mem_write(KERNEL_BASE, img)
+    out = bytearray()
+    status = {"exit": None, "stopped": None, "error": None}
+
+    def hlt_hook(uc, address, size, user):
+        # semihosting hlt #0xF000: x0 = operation, x1 = argument
+        op = uc.reg_read(UC_ARM64_REG_X0) & 0xFFFFFFFF
+        arg = uc.reg_read(UC_ARM64_REG_X1)
+        if op == 4:  # SYS_WRITE0
+            buf = bytearray()
+            while len(buf) < 4096:
+                b = uc.mem_read(arg, 1)
+                if b == b"\x00":
+                    break
+                buf += b
+                arg += 1
+            out.extend(buf)
+            # Unicorn cannot resume from inside a code hook: remember the next pc and restart
+            status["stopped"] = address + 4
+            uc.emu_stop()
+        elif op == 0x18:  # SYS_EXIT
+            reason, code = struct.unpack("<II", uc.mem_read(arg, 8))
+            status["exit"] = (reason, code)
+            uc.emu_stop()
+        else:
+            status["error"] = f"unexpected semihosting op {op:#x} at {address:#x}"
+            uc.emu_stop()
+
+    for off in range(0, len(img) - 3, 4):
+        if struct.unpack_from("<I", img, off)[0] == _HLT_F000:
+            mu.hook_add(UC_HOOK_CODE, hlt_hook, begin=KERNEL_BASE + off, end=KERNEL_BASE + off)
+    pc = KERNEL_BASE
+    try:
+        while True:
+            mu.emu_start(pc, 0, timeout=timeout_us, count=max_insn)
+            if status["exit"] is not None:
+                break
+            if status["error"]:
+                raise RuntimeError(status["error"])
+            if status["stopped"] is None:
+                at = mu.reg_read(UC_ARM64_REG_PC)
+                raise RuntimeError(f"kernel did not reach exit (pc={at:#x})")
+            pc = status["stopped"]
+            status["stopped"] = None
+    except UcError as e:
+        at = mu.reg_read(UC_ARM64_REG_PC)
+        raise RuntimeError(f"unicorn error {e} at pc={at:#x}") from e
+    return bytes(out)
+
+
+def run_kernel(code, guest_va=0x46000000, timeout=15):
+    """Build + run the translated function; returns (output_bytes, translator).
+
+    Uses qemu-system-aarch64 semihosting when QEMU is installed, else the built-in Unicorn
+    runner. Semihosting output carries the "R=xxxxxxxx" line (stderr with -serial stdio)."""
+    img, tr = build_test_kernel(code, guest_va)
+    qemu = find_qemu()
+    if qemu:
+        import subprocess
+        import tempfile
+        with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as f:
+            f.write(img)
+            path = f.name
+        try:
+            p = subprocess.run(
+                [qemu, "-M", "virt", "-cpu", "cortex-a53", "-kernel", path,
+                 "-semihosting", "-nographic", "-monitor", "none", "-serial", "stdio"],
+                capture_output=True, timeout=timeout)
+            return p.stderr + p.stdout, tr
+        finally:
+            os.unlink(path)
+    try:
+        return run_image_unicorn(img, timeout_us=int(timeout * 1_000_000)), tr
+    except RuntimeError as e:
+        un = tr.stats["unhandled"]
+        if un:
+            raise RuntimeError(f"{e} (unhandled: {un})") from e
+        raise
 
 
 def run_result(code, guest_va=0x46000000):
@@ -4684,10 +5506,12 @@ def _cmd_run(args):
 
 def main(argv=None):
     p = argparse.ArgumentParser(description="x86-64 -> arm64 recompiler groundwork")
+    p.add_argument("--version", action="version", version=f"vice-recomp {VERSION}",
+                   help="print the Vice Recomp version and exit")
     p.add_argument("--disasm", dest="file", metavar="FILE",
                    help="decode a raw x86-64 byte file")
     p.add_argument("--run", dest="run_file", metavar="FILE",
-                   help="translate a raw x86-64 function and run it under qemu-system-aarch64; prints R=<guest edi>")
+                   help="translate a raw x86-64 function and run it (qemu-system-aarch64, or the optional unicorn module); prints R=<guest edi>")
     p.add_argument("--emit-kernel", dest="kernel_file", metavar="FILE",
                    help="translate a raw x86-64 function to a flat aarch64 kernel image (requires --out)")
     p.add_argument("--out", metavar="FILE", help="output file for --emit-kernel")

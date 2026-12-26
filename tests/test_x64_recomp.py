@@ -4,19 +4,20 @@ Two layers are covered:
 
   * decoder: hand-assembled x86-64 bytes -> Insn fields,
   * end-to-end: a hand-assembled x86-64 function is translated to arm64, packed into a
-    flat kernel image and executed under qemu-system-aarch64 with semihosting. The
-    runtime prints "R=xxxxxxxx" (the guest edi) which the test compares against an
-    expected value.
+    flat kernel image and executed under qemu-system-aarch64 with semihosting (or, when
+    QEMU is absent, the built-in Unicorn runner). The runtime prints "R=xxxxxxxx" (the
+    guest edi) which the test compares against an expected value.
 
-Every fixture is built byte by byte here; no game files, no third-party packages.
-The qemu tests skip cleanly when qemu-system-aarch64 is not installed.
+Every fixture is built byte by byte here; no game files, no third-party packages. The
+qemu tests use qemu-system-aarch64 or the optional `unicorn` package and skip cleanly
+when neither is installed.
 
     python -I tests/test_x64_recomp.py
 """
 import contextlib
+import importlib.util
 import io
 import os
-import shutil
 import struct
 import sys
 import tempfile
@@ -31,12 +32,9 @@ if TOOLS_DIR not in sys.path:
 
 import x64_recomp as x  # noqa: E402
 
-QEMU = os.environ.get(
-    "QEMU_AARCH64",
-    "/home/nolan/.nix-profile/bin/qemu-system-aarch64"
-    if os.path.exists("/home/nolan/.nix-profile/bin/qemu-system-aarch64")
-    else shutil.which("qemu-system-aarch64") or "")
-HAS_QEMU = bool(QEMU) and os.path.exists(QEMU)
+HAS_QEMU = x.find_qemu() is not None          # one lookup, shared with the tool and the build
+HAS_UNICORN = importlib.util.find_spec("unicorn") is not None
+HAS_RUNNER = HAS_QEMU or HAS_UNICORN
 
 GUEST_VA = 0x46000000
 SCRATCH = 0x47100000  # inside the kernel image's RW RAM window, away from ctx/stack
@@ -228,7 +226,7 @@ class DecodeTests(unittest.TestCase):
         self.assertEqual((ins.mnem, ins.ops), ("addpd", (("v", 0, 16), ("v", 1, 16))))
 
         # an SSE instruction outside the implemented subset stays the generic hazard
-        ins = self.one(asm("66 0f 3a 40 c1 04"))  # dpps xmm0,xmm1,4
+        ins = self.one(asm("66 0f 3a 61 c1 00"))  # pcmpestri xmm0,xmm1,0
         self.assertEqual((ins.mnem, ins.kind), ("simd", "simd"))
 
     def test_sse_shift_rex_and_mmx_decode(self):
@@ -254,6 +252,14 @@ class DecodeTests(unittest.TestCase):
         self.assertEqual((ins.mnem, ins.ops[2]), ("blendps", ("i", 5, 1)))
         ins = self.one(asm("66 0f 3a 0f c1 a5"))  # palignr xmm0,xmm1,0xa5
         self.assertEqual((ins.mnem, ins.ops[2]), ("palignr", ("i", 0xA5, 1)))
+        ins = self.one(asm("66 0f 3a 40 c1 2a"))  # dpps xmm0,xmm1,0x2a
+        self.assertEqual((ins.mnem, ins.ops[2]), ("dpps", ("i", 0x2A, 1)))
+        ins = self.one(asm("66 0f 3a 41 c1 33"))  # dppd xmm0,xmm1,0x33
+        self.assertEqual((ins.mnem, ins.ops[2]), ("dppd", ("i", 0x33, 1)))
+        ins = self.one(asm("66 0f 3a 42 c1 05"))  # mpsadbw xmm0,xmm1,5
+        self.assertEqual((ins.mnem, ins.ops[2]), ("mpsadbw", ("i", 5, 1)))
+        ins = self.one(asm("66 0f 38 41 c1"))     # phminposuw xmm0,xmm1
+        self.assertEqual((ins.mnem, ins.kind, len(ins.ops)), ("phminposuw", "simd", 2))
         ins = self.one(asm("66 0f 38 14 c1"))     # blendvps xmm0,xmm1
         self.assertEqual(ins.mnem, "blendvps")
         ins = self.one(asm("66 0f 38 17 c1"))     # ptest xmm0,xmm1
@@ -286,7 +292,7 @@ def run(code):
     return x.run_result(code, GUEST_VA)
 
 
-@unittest.skipUnless(HAS_QEMU, "qemu-system-aarch64 not installed")
+@unittest.skipUnless(HAS_RUNNER, "needs qemu-system-aarch64 or the unicorn package")
 class ExecTests(unittest.TestCase):
     def test_mov_add_ret(self):
         # mov eax,40; add eax,2; mov edi,eax; ret -> 42
@@ -832,6 +838,239 @@ class ExecTests(unittest.TestCase):
                 with self.subTest(op=f"{name}:{opname}"):
                     self.assertEqual(self._fold_bin(a, b, ophex), _fold128(bytes.fromhex(out)))
 
+    def test_imm_sign_extension(self):
+        # imm8 / imm32 operands are sign-extended for 32- and 64-bit ALU forms
+        cases = [
+            ("b8 05 00 00 00 83 c0 ff 89 c7 c3", 4),                        # add eax,-1
+            ("b8 ff ff ff ff 83 f8 ff 0f 94 c0 0f b6 f8 c3", 1),             # cmp eax,-1 ==
+            ("31 c0 48 f7 c0 ff ff ff ff 0f 94 c0 0f b6 f8 c3", 1),          # test rax,-1
+            ("b8 0a 00 00 00 f9 83 d0 fb 89 c7 c3", 6),                      # adc eax,-5 + CF
+            ("b8 0a 00 00 00 f9 83 d8 ff 89 c7 c3", 10),                     # sbb eax,-1
+            ("b8 ff ff ff 7f 83 f8 ff 0f 90 c0 0f b6 f8 c3", 1),             # cmp eax,-1 overflows
+            ("48 b8 ff ff ff ff ff ff ff ff 48 83 c0 01 89 c7 c3", 0),       # add rax,-1
+            ("48 c7 c0 ff ff ff ff 89 c7 c3", 0xFFFFFFFF),                  # mov rax,-1 sign-extends
+            ("48 b8 00 00 00 01 f0 ff ff ff 48 25 ff ff ff ff 89 c7 c3", 0x01000000),  # and rax,-1
+            ("48 b8 00 00 00 01 f0 ff ff ff 48 83 c8 ff 89 c7 c3", 0xFFFFFFFF),       # or rax,-1
+        ]
+        for code, expected in cases:
+            with self.subTest(code=code):
+                self.assertEqual(run(asm(code))[0], expected)
+
+    def test_shift_rotate_flags(self):
+        cap = _gflag_seq() + "89 cf c3"
+        cases = [
+            ("48 b8 00 00 00 00 00 00 00 80 48 d1 e0 0f 92 c0 0f b6 f8 c3", 1),  # shl rax,1 CF
+            ("b8 03 00 00 00 48 d1 e8 0f 92 c0 0f b6 f8 c3", 1),                 # shr rax,1 CF
+            ("b8 00 00 00 80 d1 e0 0f 90 c0 0f b6 f8 c3", 1),                    # shl eax,1 OF
+            ("b8 00 00 00 60 c1 e0 02" + cap, 0x0D),                             # shl eax,2 CG
+            ("b8 03 00 00 00 c1 e8 02" + cap, 0x07),                             # shr eax,2
+            ("b8 00 00 00 80 c1 f8 1f" + cap, 0x0C),                             # sar eax,31
+            ("b8 01 00 00 00 39 c0 c1 e0 00" + cap, 0x06),                       # shl eax,0 keeps flags
+            ("b8 01 00 00 00 39 c0 b9 00 00 00 00 d3 e0" + cap, 0x06),           # shl eax,cl=0 keeps
+            ("f9 b9 00 00 00 00 b8 7b 00 00 00 d3 e0 0f 92 c0 0f b6 f8 c3", 1),  # shl cl=0 keeps CF=1
+            ("b8 00 00 00 80 b9 01 00 00 00 d3 e0" + cap, 0x18),                 # shl eax,cl=1
+            ("b8 00 00 00 60 b9 02 00 00 00 d3 e0" + cap, 0x0F),                 # shl eax,cl=2
+            ("b8 03 00 00 00 b9 02 00 00 00 d3 e8" + cap, 0x09),                 # shr eax,cl=2
+            ("b8 00 00 00 80 39 c0 d1 c0" + cap, 0x17),                          # rol eax,1 keeps ZF/PF
+            ("b8 05 00 00 00 39 c0 c1 c8 02" + cap, 0x16),                       # ror eax,2
+            ("b8 01 00 00 00 39 c0 b9 00 00 00 00 d3 c8" + cap, 0x06),           # ror eax,cl=0 keeps
+            ("b8 00 00 00 80 39 c0 b9 01 00 00 00 d3 c0" + cap, 0x18),           # rol eax,cl=1
+            ("b8 05 00 00 00 39 c0 b9 02 00 00 00 d3 c8" + cap, 0x18),           # ror eax,cl=2
+        ]
+        for code, expected in cases:
+            with self.subTest(code=code):
+                self.assertEqual(run(asm(code))[0], expected)
+
+    def test_inc_dec_neg_flags(self):
+        cap = _gflag_seq() + "89 cf c3"
+        cases = [
+            ("b8 7f 00 00 00 fe c0" + cap, 0x18),                        # inc al -> 0x80 (SF,OF)
+            ("b8 ff ff 00 00 66 ff c0" + cap, 0x06),                     # inc ax -> 0 (ZF,PF)
+            ("f9 b8 00 00 00 00 ff c8" + cap, 0x0D),                     # dec eax keeps CF=1
+            ("b8 00 00 00 00 f7 d8" + cap, 0x06),                        # neg 0
+            ("b8 00 00 00 80 f7 d8" + cap, 0x1D),                        # neg INT_MIN
+            ("b8 0f 00 00 00 ff c0 9f 0f b6 c4 89 c7 c3", 0x12),         # inc eax AF via lahf
+            ("b8 01 00 00 00 f7 d8 9f 0f b6 c4 89 c7 c3", 0x97),         # neg 1 via lahf
+        ]
+        for code, expected in cases:
+            with self.subTest(code=code):
+                self.assertEqual(run(asm(code))[0], expected)
+
+    def test_flag_barriers_lahf_sahf_pushf(self):
+        cap = _gflag_seq() + "89 cf c3"
+        cases = [
+            ("b8 f0 f0 f0 f0 83 c8 ff 89 c7 c3", 0xFFFFFFFF),                 # or eax,-1
+            ("b8 f0 f0 f0 f0 83 c8 ff" + cap, 0x0C),
+            ("b8 01 00 00 00 bb 07 00 00 00 39 d8" + cap, 0x0D),              # cmp 1,7
+            ("b8 05 00 00 00 bb 05 00 00 00 39 d8" + cap, 0x06),              # cmp 5,5
+            ("b8 ff ff ff 7f 83 c0 01" + cap, 0x1C),                          # add overflow
+            ("b8 01 00 00 00 bb 07 00 00 00 39 d8 f3 0f 51 c1" + cap, 0x0D),  # sqrtss keeps flags
+            ("b8 01 00 00 00 bb 07 00 00 00 39 d8 b9 00 00 00 00 ff c1" + cap, 0x02),  # inc keeps CF
+            ("b8 00 c3 00 00 9e" + cap, 0x0B),                                # sahf
+            ("b8 00 d5 00 00 9e 9f 0f b6 c4 89 c7 c3", 0xD7),                 # sahf; lahf roundtrip
+            ("b8 01 00 00 00 bb 07 00 00 00 39 d8 9f 0f b6 c4 89 c7 c3", 0x97),  # lahf after cmp
+            ("b8 01 00 00 00 bb 07 00 00 00 39 d8 9c 58 89 c7 c3", 0x297),    # pushfq after cmp
+            ("b8 0f 0f 00 00 f3 0f b8 c8 9f 0f b6 c4 89 c7 c3", 0x02),        # popcnt; lahf (bit1=1)
+            ("b8 00 08 00 00 50 9d 9c 58 89 c7 c3", 0xA02),                   # popfq OF; pushfq
+            ("b8 00 08 00 00 50 9d 0f 90 c0 0f b6 f8 c3", 1),                 # popfq OF; seto
+        ]
+        for code, expected in cases:
+            with self.subTest(code=code):
+                self.assertEqual(run(asm(code))[0], expected)
+
+    def test_imul_flags_and_three_operand(self):
+        cases = [
+            ("b8 00 00 01 00 f7 e8 0f 90 c0 0f b6 f8 c3", 1),                   # imul eax overflow
+            ("b8 00 00 01 00 bb 01 00 00 00 0f af c3 0f 90 c0 0f b6 f8 c3", 0),  # imul eax,ebx no ov
+            ("b8 0a 00 00 00 6b c0 14 89 c7 c3", 200),                          # imul eax,eax,20
+            ("b8 fd ff ff ff bb 07 00 00 00 0f af c3 89 c7 c3", 0xFFFFFFEB),   # imul eax,ebx (-3*7)
+        ]
+        for code, expected in cases:
+            with self.subTest(code=code):
+                self.assertEqual(run(asm(code))[0], expected)
+
+    def test_loop_loope_loopne(self):
+        cap = _gflag_seq() + "89 cf c3"
+        self.assertEqual(run(asm("b9 03 00 00 00 31 c0 39 c0 e1 fc" + cap))[0], 0x06)   # loope taken
+        self.assertEqual(run(asm("b8 01 00 00 00 bb 02 00 00 00 b9 03 00 00 00 39 d8 e1 fc" + cap))[0], 0x0F)
+        self.assertEqual(run(asm("31 c0 b9 04 00 00 00 01 c8 e2 fc 89 c7 c3"))[0], 10)
+        self.assertEqual(run(asm("31 c0 b9 05 00 00 00 ff c0 e0 fc 89 c7 c3"))[0], 5)
+
+    def test_nop_forms_decode(self):
+        for code in ("b8 2a 00 00 00 90 89 c7 c3",
+                     "b8 2a 00 00 00 0f 1f 00 66 0f 1f 44 00 00 0f 1f 80 00 00 00 00 89 c7 c3"):
+            with self.subTest(code=code):
+                self.assertEqual(run(asm(code))[0], 42)
+
+    def test_setcc_and_cmov_conditions(self):
+        # cmp eax=1, ebx=7: 1-7 = 0xFFFFFFFA -> o=0 b=1 e=0 s=1 p=1 l=1 (and inverses)
+        sub_expected = {
+            "0f 90 c0": 0, "0f 91 c0": 1, "0f 92 c0": 1, "0f 93 c0": 0,
+            "0f 94 c0": 0, "0f 95 c0": 1, "0f 96 c0": 1, "0f 97 c0": 0,
+            "0f 98 c0": 1, "0f 99 c0": 0, "0f 9a c0": 1, "0f 9b c0": 0,
+            "0f 9c c0": 1, "0f 9d c0": 0, "0f 9e c0": 1, "0f 9f c0": 0,
+        }
+        # and eax=1, ebx=3 -> 1: o=0 b=0 e=0 s=0 p=0 (logic kind: OF=CF=0)
+        logic_expected = {
+            "0f 90 c0": 0, "0f 91 c0": 1, "0f 92 c0": 0, "0f 93 c0": 1,
+            "0f 94 c0": 0, "0f 95 c0": 1, "0f 96 c0": 0, "0f 97 c0": 1,
+            "0f 98 c0": 0, "0f 99 c0": 1, "0f 9a c0": 0, "0f 9b c0": 1,
+            "0f 9c c0": 0, "0f 9d c0": 1, "0f 9e c0": 0, "0f 9f c0": 1,
+        }
+        for producer, table in (("b8 01 00 00 00 bb 07 00 00 00 39 d8", sub_expected),
+                                ("b8 01 00 00 00 bb 03 00 00 00 21 d8", logic_expected)):
+            for op, expected in table.items():
+                with self.subTest(producer=producer[-2:], op=op):
+                    code = producer + " " + op + " 0f b6 f8 c3"   # movzx edi,al; ret
+                    self.assertEqual(run(asm(code))[0], expected)
+
+    def test_cmov_after_barrier(self):
+        self.assertEqual(run(asm("b8 05 00 00 00 bb 07 00 00 00 39 d8 f3 0f 51 c1 0f 4c c3 89 c7 c3"))[0], 7)  # cmovl
+        self.assertEqual(run(asm("b8 05 00 00 00 bb 07 00 00 00 39 d8 0f 4f c3 89 c7 c3"))[0], 5)       # cmovg no
+        self.assertEqual(run(asm("b8 05 00 00 00 bb 07 00 00 00 39 d8 0f 42 c3 89 c7 c3"))[0], 7)       # cmovb
+        self.assertEqual(run(asm("b8 05 00 00 00 bb 07 00 00 00 39 d8 0f 4b c3 89 c7 c3"))[0], 7)       # cmovnp
+        self.assertEqual(run(asm("b8 01 00 00 00 bb 03 00 00 00 21 d8 0f 46 c3 89 c7 c3"))[0], 1)       # cmovbe
+        self.assertEqual(run(asm("b8 01 00 00 00 bb 03 00 00 00 21 d8 0f 4f c3 89 c7 c3"))[0], 3)       # cmovg
+
+    def test_rep_cmps_scas_flags(self):
+        cap = _gflag_seq() + "89 cf c3"
+        b = "bf " + SCRATCH.to_bytes(4, "little").hex()
+        mismatch = (b + " c7 07 62 61 63 00 c7 47 04 62 61 64 00"
+                    + " 48 89 fe 48 8d 7f 04 b9 03 00 00 00 f3 a6" + cap)
+        equal = (b + " c7 07 62 61 63 00 c7 47 04 62 61 63 00"
+                 + " 48 89 fe 48 8d 7f 04 b9 03 00 00 00 f3 a6" + cap)
+        scas = b + " c7 07 61 62 78 00 b8 78 00 00 00 b9 03 00 00 00 f3 ae" + cap
+        self.assertEqual(run(asm(mismatch))[0], 0x0D)   # 'c'-'d' = -1: CF,PF,SF; rcx=0
+        self.assertEqual(run(asm(equal))[0], 0x06)      # last compare equal: ZF,PF
+        self.assertEqual(run(asm(scas))[0], 0x06)       # 'x'-'a': PF only; rcx=2
+
+    def test_shift_rotate_8_16_bit(self):
+        # 8/16-bit shifts/rotates compute on the compact operand, not a 32-bit lane
+        cases = [
+            ("b0 80 c0 f8 01 0f b6 f8 c3", 0xC0),                        # sar al,1 of 0x80
+            ("b0 01 c0 c8 01 0f b6 f8 c3", 0x80),                        # ror al,1 of 1
+            ("b0 81 c0 c0 01 0f b6 f8 c3", 0x03),                        # rol al,1 of 0x81
+            ("b0 81 c0 c0 08 0f b6 f8 c3", 0x81),                        # rol al,8 (identity)
+            ("66 b8 00 80 66 c1 f8 01 0f b7 f8 c3", 0xC000),             # sar ax,1 of 0x8000
+            ("66 b8 01 80 66 c1 c0 01 0f b7 f8 c3", 0x0003),             # rol ax,1 of 0x8001
+            ("66 b8 34 12 66 c1 e8 04 0f b7 f8 c3", 0x0123),             # shr ax,4
+            ("66 b8 34 12 b9 04 00 00 00 66 d3 e0 0f b7 f8 c3", 0x2340), # shl ax,cl=4
+            ("b0 81 b9 03 00 00 00 d2 c8 0f b6 f8 c3", 0x30),            # ror al,cl=3
+            ("b0 80 b9 03 00 00 00 d2 f8 0f b6 f8 c3", 0xF0),            # sar al,cl=3
+        ]
+        for code, expected in cases:
+            with self.subTest(code=code):
+                self.assertEqual(run(asm(code))[0], expected)
+
+    def test_shift_rotate_8_16_flags(self):
+        cap = _gflag_seq() + "89 cf c3"
+        p8 = "b8 01 00 00 00 39 c0 b0 "   # cmp eax,eax -> ZF=1,PF=1; then mov al,imm
+        p16 = "b8 01 00 00 00 39 c0 66 b8 "
+        cases = [
+            (p8 + "10 c0 e0 04" + cap, 0x17),              # shl al,4 0x10: CF,ZF,PF,OF
+            (p8 + "81 c0 e0 07" + cap, 0x18),              # shl al,7 0x81: SF,OF
+            (p8 + "81 c0 e0 08" + cap, 0x17),              # shl al,8 0x81: count == width
+            (p8 + "80 c0 c0 08" + cap, 0x16),              # rol al,8 0x80: OF, kept ZF,PF
+            (p8 + "80 c0 c8 08" + cap, 0x17),              # ror al,8 0x80: CF,OF, kept ZF,PF
+            (p8 + "80 c0 c0 01" + cap, 0x17),              # rol al,1 0x80
+            (p8 + "80 c0 e8 02" + cap, 0x00),              # shr al,2 0x80
+            (p8 + "80 c0 f8 08" + cap, 0x0D),              # sar al,8 0x80
+            (p16 + "ff 00 66 c1 e0 08" + cap, 0x1C),       # shl ax,8 0xff
+            (p16 + "00 80 66 c1 f8 08" + cap, 0x08),       # sar ax,8 0x8000
+            (p16 + "00 80 66 c1 c8 10" + cap, 0x17),       # ror ax,16 0x8000
+            (p8 + "80 b9 08 00 00 00 d2 c0" + cap, 0x1E),  # rol al,cl=8 (flags 0x16 + ecx 8)
+            (p8 + "80 b9 02 00 00 00 d2 e0" + cap, 0x08),  # shl al,cl=2 (flags 0x6 + ecx 2)
+            (p8 + "80 b9 01 00 00 00 d2 e8" + cap, 0x11),  # shr al,cl=1 (flags 0x10 + ecx 1)
+            (p8 + "80 b9 00 00 00 00 d2 e8" + cap, 0x06),  # shr al,cl=0 keeps flags
+            (p16 + "ff 00 b9 08 00 00 00 66 d3 e0" + cap, 0x24),  # shl ax,cl=8 (0x1c + 8)
+            (p16 + "00 80 b9 09 00 00 00 66 d3 f8" + cap, 0x15),  # sar ax,cl=9 (0xc + 9)
+        ]
+        for code, expected in cases:
+            with self.subTest(code=code):
+                self.assertEqual(run(asm(code))[0], expected)
+
+    def test_logic_clears_af_and_sahf_reserved(self):
+        cases = [
+            ("b8 10 00 00 00 bb 10 00 00 00 21 d8 9c 58 89 c7 c3", 0x202),      # and; pushfq
+            ("b8 10 00 00 00 bb 10 00 00 00 21 d8 9f 0f b6 c4 89 c7 c3", 0x02),  # and; lahf
+            ("b8 10 00 00 00 bb 10 00 00 00 09 d8 9c 58 89 c7 c3", 0x202),      # or; pushfq
+            ("b8 10 00 00 00 bb 10 00 00 00 09 d8 9f 0f b6 c4 89 c7 c3", 0x02),
+            ("b8 10 00 00 00 bb 10 00 00 00 31 d8 9c 58 89 c7 c3", 0x246),      # xor -> 0: ZF,PF
+            ("b8 10 00 00 00 bb 10 00 00 00 31 d8 9f 0f b6 c4 89 c7 c3", 0x46),
+            ("b8 10 00 00 00 bb 10 00 00 00 85 d8 9c 58 89 c7 c3", 0x202),      # test; pushfq
+            ("b8 10 00 00 00 bb 10 00 00 00 85 d8 9f 0f b6 c4 89 c7 c3", 0x02),
+            ("b8 00 08 00 00 9e 9f 0f b6 c4 89 c7 c3", 0x02),                    # sahf 0x08; lahf
+            ("b8 00 20 00 00 9e 9f 0f b6 c4 89 c7 c3", 0x02),                    # sahf 0x20; lahf
+            ("b8 00 ff 00 00 9e 9c 58 89 c7 c3", 0x2D7),                         # sahf 0xFF; pushfq
+            ("b8 00 d5 00 00 9e 9f 0f b6 c4 89 c7 c3", 0xD7),                    # sahf 0xD5; lahf
+        ]
+        for code, expected in cases:
+            with self.subTest(code=code):
+                self.assertEqual(run(asm(code))[0], expected)
+
+    def test_popf_masks_reserved_bits(self):
+        # 0x8FF: reserved bits 1/3/5 set; popfq forces bit1, clears 3/5, OF stays
+        self.assertEqual(run(asm("b8 ff 08 00 00 50 9d 9c 58 89 c7 c3"))[0], 0xAD7)
+
+    def test_jcxz_and_loop_address_size(self):
+        cases = [
+            # jrcxz tests RCX; 67-prefixed jecxz tests ECX
+            ("bf 00 00 00 00 48 b9 00 00 00 00 01 00 00 00 e3 05 bf 01 00 00 00 89 f8 c3", 1),
+            ("bf 00 00 00 00 48 b9 00 00 00 00 01 00 00 00 67 e3 05 bf 01 00 00 00 89 f8 c3", 0),
+            ("bf 00 00 00 00 48 b9 00 00 00 00 00 00 00 00 e3 05 bf 01 00 00 00 89 f8 c3", 0),
+            ("bf 00 00 00 00 48 b9 00 00 00 00 00 00 00 00 67 e3 05 bf 01 00 00 00 89 f8 c3", 0),
+            # loop/loopne: default counter is RCX, 67 prefix selects ECX
+            ("31 c0 48 b9 02 00 00 00 01 00 00 00 ff c0 67 e2 fb 89 c7 c3", 2),
+            ("31 c0 48 b9 02 00 00 00 00 00 00 00 ff c0 e2 fc 89 c7 c3", 2),
+            ("31 c0 48 b9 02 00 00 00 01 00 00 00 ff c0 ff cb 67 e0 f9 89 c7 c3", 2),
+        ]
+        for code, expected in cases:
+            with self.subTest(code=code):
+                self.assertEqual(run(asm(code))[0], expected)
+        cap = _gflag_seq() + "89 cf c3"
+        loope = "31 c0 48 b9 02 00 00 00 01 00 00 00 39 c0 67 e1 fb" + cap
+        self.assertEqual(run(asm(loope))[0], 0x06)   # 67 loope: ECX 2 -> 0, last cmp equal
+
 
 # ---------------------------------------------------------------------------
 # SSE3 / SSSE3 / SSE4.1 / popcnt golden data and tests.  Every expected value
@@ -1239,6 +1478,8 @@ _SIMD_SAMPLES = (
     ('0f5ec1', 'divps'),
     ('f20f5ec1', 'divsd'),
     ('f30f5ec1', 'divss'),
+    ('660f3a41c133', 'dppd'),
+    ('660f3a40c1ff', 'dpps'),
     ('660f3a17c001', 'extractps'),
     ('660f7cc1', 'haddpd'),
     ('f20f7cc1', 'haddps'),
@@ -1279,6 +1520,7 @@ _SIMD_SAMPLES = (
     ('f30f10c1', 'movss'),
     ('660f10c1', 'movupd'),
     ('0f10c1', 'movups'),
+    ('660f3a42c100', 'mpsadbw'),
     ('660f59c1', 'mulpd'),
     ('0f59c1', 'mulps'),
     ('f20f59c1', 'mulsd'),
@@ -1324,6 +1566,7 @@ _SIMD_SAMPLES = (
     ('660f3806c1', 'phsubd'),
     ('660f3807c1', 'phsubsw'),
     ('660f3805c1', 'phsubw'),
+    ('660f3841c1', 'phminposuw'),
     ('660f3a20c001', 'pinsrb'),
     ('660f3a22c001', 'pinsrd'),
     ('660fc4c001', 'pinsrw'),
@@ -1439,7 +1682,7 @@ def _gflag_seq():
     return out
 
 
-@unittest.skipUnless(HAS_QEMU, "qemu-system-aarch64 not installed")
+@unittest.skipUnless(HAS_RUNNER, "needs qemu-system-aarch64 or the unicorn package")
 class ExecSseExtTests(unittest.TestCase):
     """SSE3 / SSSE3 / SSE4.1 / popcnt execution against the x86-64 oracle golden data."""
 
@@ -1534,6 +1777,73 @@ class ExecSseExtTests(unittest.TestCase):
                         + _store_vec(1, 0x20) + _FOLD_MEM)
                 self.assertEqual(run(asm(code))[0], _fold128(bytes.fromhex(out)))
 
+    def test_dp_mpsadbw_phminposuw_golden(self):
+        # hand-computed values, not oracle output: each result dword is read back with
+        # pextrd, so equal lanes cannot hide behind an XOR fold and NaN/Inf placed in a
+        # masked-off dpps/dppd lane would show if it leaked into the sum
+        z16 = "00" * 16
+        f1234 = "0000803f000000400000404000008040"       # 1.0 2.0 3.0 4.0
+        f5678 = "0000a0400000c0400000e04000000041"       # 5.0 6.0 7.0 8.0
+        d15_20 = "000000000000f83f0000000000000040"      # 1.5 2.0 (double)
+        d40_80 = "00000000000010400000000000002040"      # 4.0 8.0 (double)
+        b1_16 = "0102030405060708090a0b0c0d0e0f10"       # bytes 1..16
+        mpsrc = "010203040a0a0a0a" + "00" * 8            # 1,2,3,4,10,10,10,10,0...
+        phsrc = "11000500090003000700020008000400"       # words 0x11 5 9 3 7 2 8 4 (min 2 at index 5)
+        cases = (
+            # phminposuw reads only the source; dst holds zeros, not a zero word to win with
+            ("phminposuw", "660f3841c1", z16, phsrc, (0x00050002, 0, 0, 0)),
+            ("phminposuw/ties", "660f3841c1", z16,
+             "0500010001000900ffff0100ffffffff", (0x00010001, 0, 0, 0)),
+            ("phminposuw/unsigned", "660f3841c1", z16,
+             "0080ffff050001800280feffff7ffdff", (0x00020005, 0, 0, 0)),
+            ("phminposuw/first", "660f3841c1", z16,
+             "01000200030004000500060007000800", (0x00000001, 0, 0, 0)),
+            ("phminposuw/self", "660f3841c0", phsrc, b1_16, (0x00050002, 0, 0, 0)),
+            # dpps: imm8[7:4] picks the products, imm8[3:0] the result lanes
+            ("dpps/ff", "660f3a40c1ff", f1234, f5678, (0x428C0000,) * 4),
+            ("dpps/1f", "660f3a40c11f", f1234, f5678, (0x40A00000,) * 4),
+            ("dpps/f2", "660f3a40c1f2", f1234, f5678, (0, 0x428C0000, 0, 0)),
+            ("dpps/2a-inf-masked", "660f3a40c12a", "0000803f000000400000807f00008040", f5678,
+             (0, 0x41400000, 0, 0x41400000)),
+            ("dpps/0f-no-products", "660f3a40c10f", f1234, f5678, (0, 0, 0, 0)),
+            ("dpps/f0-no-lanes", "660f3a40c1f0", f1234, f5678, (0, 0, 0, 0)),
+            # dppd: imm8[5:4] picks the products, imm8[1:0] the result lanes
+            ("dppd/33", "660f3a41c133", d15_20, d40_80, (0, 0x40360000, 0, 0x40360000)),
+            ("dppd/21-inf-masked", "660f3a41c121",
+             "000000000000f07f0000000000000040", d40_80, (0, 0x40300000, 0, 0)),
+            ("dppd/12", "660f3a41c112", d15_20, d40_80, (0, 0, 0, 0x40180000)),
+            # mpsadbw: 8 sliding 4-byte SADs; imm8[1:0] src offset, imm8[2] dst start (0/4)
+            ("mpsadbw/00", "660f3a42c100", b1_16, mpsrc,
+             (0x00040000, 0x000C0008, 0x00140010, 0x001C0018)),
+            ("mpsadbw/02", "660f3a42c102", b1_16, mpsrc,
+             (0x000D0011, 0x00090009, 0x00090009, 0x000B0009)),
+            ("mpsadbw/04", "660f3a42c104", b1_16, mpsrc,
+             (0x00140010, 0x001C0018, 0x00240020, 0x002C0028)),
+            ("mpsadbw/0c", "660f3a42c10c", b1_16, mpsrc,
+             (0x00140010, 0x001C0018, 0x00240020, 0x002C0028)),
+            ("mpsadbw/07", "660f3a42c107", b1_16, mpsrc,
+             (0x0008000A, 0x00060006, 0x000C0008, 0x00140010)),
+            ("mpsadbw/self", "660f3a42c000", b1_16, mpsrc,
+             (0x00040000, 0x000C0008, 0x00140010, 0x001C0018)),
+        )
+        for name, ophex, ah, bh, lanes in cases:
+            a, b = bytes.fromhex(ah), bytes.fromhex(bh)
+            for lane, exp in enumerate(lanes):
+                with self.subTest(op=name, lane=lane):
+                    code = (_vec_setup(a, b) + _load_vec(0, 0) + _load_vec(1, 16) + ophex
+                            + f"66 0f 3a 16 c0 {lane:02x}" + "89 c7 c3")  # pextrd eax,xmm0,lane
+                    self.assertEqual(run(asm(code))[0], exp)
+        # memory-source forms: the second operand is the m128 at [rdi+0x10]
+        for name, ophex, ah, bh, exp in (
+            ("dpps/m128", "660f3a4047101f", f1234, f5678, 0x40A00000),
+            ("mpsadbw/m128", "660f3a42471004", b1_16, mpsrc, 0x00140010),
+            ("phminposuw/m128", "660f38414710", z16, phsrc, 0x00050002),
+        ):
+            with self.subTest(op=name):
+                code = (_vec_setup(bytes.fromhex(ah), bytes.fromhex(bh)) + _load_vec(0, 0)
+                        + ophex + "66 0f 3a 16 c0 00" + "89 c7 c3")
+                self.assertEqual(run(asm(code))[0], exp)
+
 
 class SseTranslateTests(unittest.TestCase):
     """Every supported legacy SSE form must translate without an unhandled-insn stub."""
@@ -1594,10 +1904,9 @@ class SseTranslateTests(unittest.TestCase):
                 self.one(hx)
 
     def test_unsupported_sse_stays_unhandled(self):
-        # dpps, mpsadbw, phminposuw, pcmpestri, pcmpistrm, crc32 and no-prefix MMX
-        # movd/movq are outside the subset: generic hazards, no crash
-        for hx in ("66 0f 3a 40 c1 04", "66 0f 3a 42 c1 05", "66 0f 38 41 c1",
-                   "66 0f 3a 61 c1 00", "66 0f 3a 63 c1 00", "f2 0f 38 f1 c1",
+        # pcmpestri, pcmpistrm, crc32 and no-prefix MMX movd/movq are outside the subset:
+        # generic hazards, no crash
+        for hx in ("66 0f 3a 61 c1 00", "66 0f 3a 63 c1 00", "f2 0f 38 f1 c1",
                    "0f 6e c0", "0f 7e c0"):
             with self.subTest(hx=hx):
                 tr = x.translate_function(asm(hx), GUEST_VA)
@@ -1606,7 +1915,7 @@ class SseTranslateTests(unittest.TestCase):
                 self.assertIn("simd", tr.stats["unhandled"][0])
 
     def test_every_simd_mnemonic_decodes_and_translates(self):
-        # one encoding for each of the 221 SIMD mnemonics in SIMD_LEGACY_MNEMONICS
+        # one encoding for each of the 225 SIMD mnemonics in SIMD_LEGACY_MNEMONICS
         seen = set()
         for hx, mn in _SIMD_SAMPLES:
             with self.subTest(mn=mn, hx=hx):
@@ -1617,7 +1926,7 @@ class SseTranslateTests(unittest.TestCase):
                 self.one(hx)
                 seen.add(mn)
         self.assertEqual(seen, set(x.SIMD_LEGACY_MNEMONICS))
-        self.assertEqual(len(seen), 221)
+        self.assertEqual(len(seen), 225)
 
     def test_popcnt_translates(self):
         for hx in ("f3 0f b8 c0", "f3 48 0f b8 c1", "f3 0f b8 47 10", "f3 4c 0f b8 47 10"):
@@ -1670,7 +1979,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("--out", err.getvalue())
 
     def test_emit_kernel_unhandled_is_exit_1(self):
-        code = asm("66 0f 3a 40 c1 04 c3")          # dpps (outside the subset); ret
+        code = asm("66 0f 3a 61 c1 00 c3")          # pcmpestri (outside the subset); ret
         with tempfile.TemporaryDirectory() as d:
             src = self._write(d, "f.bin", code)
             dst = os.path.join(d, "kernel.bin")
@@ -1681,7 +1990,7 @@ class CliTests(unittest.TestCase):
             self.assertIn("unhandled", out.getvalue() + err.getvalue())
             self.assertTrue(os.path.exists(dst))
 
-    @unittest.skipUnless(HAS_QEMU, "qemu-system-aarch64 not installed")
+    @unittest.skipUnless(HAS_RUNNER, "needs qemu-system-aarch64 or the unicorn package")
     def test_run_prints_result(self):
         code = asm("b8 78 56 34 12 66 0f 6e c0 66 0f 7e c7 c3")
         with tempfile.TemporaryDirectory() as d:
@@ -1691,6 +2000,14 @@ class CliTests(unittest.TestCase):
                 rc = x.main(["--run", src])
         self.assertEqual(rc, 0)
         self.assertIn("R=12345678", out.getvalue())
+
+    def test_version(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            with self.assertRaises(SystemExit) as cm:
+                x.main(["--version"])
+        self.assertEqual(cm.exception.code, 0)
+        self.assertEqual(out.getvalue().strip(), f"vice-recomp {x.VERSION}")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,89 @@
 
 What Project ReCity has changed, newest first. The state of every subsystem is in [ROADMAP.md](ROADMAP.md).
 
+## 2026-12-26 — Vice Recomp: standalone Windows exe release
+
+- `vice-recomp.exe` is the recompiler CLI as one Windows console program (Python runtime inside,
+  no install, version resource 2026.12.26, new `--version` flag). `scripts/build_vice_exe.py`
+  freezes `tools/x64_recomp.py` with a throwaway virtual environment and pinned PyInstaller
+  6.22.3, smoke-tests the exe on a hand-made fixture, and writes
+  `dist/ViceRecomp-2026.12.26-windows-x64.zip` (`vice-recomp.exe`, `README.txt` from
+  `scripts/vice_recomp_readme.txt`, `LICENSE`, `SHA256SUMS.txt`) plus the zip's `.sha256`. The
+  version is `VERSION` in `tools/x64_recomp.py`; `--require-qemu` makes the smoke test fail when
+  no QEMU is found, and the release workflow uses it.
+- The exe bundles no third-party emulator (Unicorn is GPL-2.0-only and cannot be combined with
+  this GPL-3.0-or-later code): its `--run` uses `qemu-system-aarch64` (a separate program),
+  found by `find_qemu` through `QEMU_AARCH64`, `PATH`, beside `vice-recomp.exe`, or in
+  `C:\Program Files\qemu`, and prints a clear error when QEMU is absent.
+- `tools/x64_recomp.py` `--run` falls back to the optional `unicorn` Python package when QEMU is
+  not installed (`run_image_unicorn`), so the execution tests run without QEMU; `run_kernel`
+  picks QEMU when present and appends the unhandled list to a runner error. The kernel boot stub
+  initializes the context EFLAGS word to `0x246` (ZF|PF|IF|bit1), the state the native x86-64
+  oracle starts from, so the QEMU and Unicorn paths agree.
+- `.github/workflows/vice-recomp-release.yml`: a `vice-recomp-*` tag checks the tag against
+  `VERSION`, installs QEMU on the Windows runner, runs the recompiler tests, builds with
+  `--require-qemu` (so `--run` passes under real QEMU), uploads the zip and checksum, and
+  publishes the GitHub release; a manual run only uploads the workflow artifacts.
+- Tests: `tests/test_x64_recomp.py` grows to 91 tests (one new `--version` test), uses the shared
+  `find_qemu`, and runs the 69 exec tests under QEMU or Unicorn instead of skipping when only
+  QEMU is missing. All 91 pass on the development PC under Unicorn; the built exe was checked
+  there with `--version`, `--disasm`, `--emit-kernel`, its no-QEMU error, and `--run` with a
+  stub emulator from `QEMU_AARCH64` and beside the exe (real QEMU was not installed there, and
+  the workflow has not run yet). `docs/mobile.md`, `docs/index.html` and `README.md` are updated.
+
+## 2026-12-26 — arm64 recompiler: register-direct fast paths and flag-model hardening
+
+- `tools/x64_recomp.py` optimizes generated code: common 32/64-bit integer forms emit
+  register-direct arm64 without ctx round-trips (`mov`, ALU, `cmp`/`test`, `inc`/`dec`,
+  `neg`/`not`, `lea`, shifts and rotates including count-0 and variable-count CL forms,
+  `mul`/`imul`, `setcc`, `cmov`, `movzx`/`movsx`/`movsxd`, `bswap`, `xchg`, `push`/`pop`,
+  `jcc`/`loop`/`loope`/`loopne`), with 8/16-bit ALU forms widened in registers and arm
+  `cset`/`csel` used when one producer covers the condition. A 52-snippet benchmark
+  shrinks from 238 to 113 arm64 instructions.
+- Correctness fixes found by differential testing against a native x86-64 CPU:
+  imm8/imm32 sign-extension in 32/64-bit ALU, test and mov forms; 64-bit shift carry;
+  `inc`/`dec`/`neg` AF operand stash and 8/16-bit inc/dec; `or -1` (`mvn`); parity via
+  `cbz`/`cbnz`; SIMD, `pushf`, `sahf`/`lahf` and variable-count shifts as flag barriers;
+  write-mask merging in `rt_mkflags` so partial writers (`inc`/`dec`/`rol`/`ror`, 8/16-bit
+  ops) keep flags they do not write; shift/rotate OF for immediate and variable counts;
+  `ctx.res` only updated by producers that write PF/AF; `lahf` bit 1 always set; 2-operand
+  `imul` computes the high half before clobbering the low; `cmov` fallback source register;
+  `loop`/`loope`/`loopne` ZF check and counter; `repe cmps`/`scas` flag stash; `0x90` and
+  multi-byte NOPs decode.
+- Second hardening pass: 8/16-bit shifts and rotates now compute on the compact operand
+  (values and flags match hardware for counts 0..31, including counts equal to or above
+  the width; `shl` OF = MSB(result) ^ CF for every count, `shr` OF only for count 1,
+  `sar` OF 0; rotate flags are updated even when the count is a multiple of the width);
+  logic-kind producers (`and`/`or`/`xor`/`test`/`popcnt`) clear AF in `rt_mkflags`;
+  `sahf`/`lahf` mask the low byte with `0xD5 | 0x02`; `popf` forces bit 1 and IF and
+  clears reserved bits 3/5; `jcxz`/`jrcxz` checks RCX by default and ECX with a 67
+  prefix, and `loop`/`loope`/`loopne` use RCX or ECX the same way.
+- Verified on the development PC (QEMU not installed) with a temporary Unicorn arm64
+  harness: all 90 tests pass; 282 base differential snippets plus a 1853-case
+  shift/flag/address-size matrix match the native CPU (only the raw stack-address
+  comparison of `push rsp; pop` is excluded, its relative value is checked separately).
+- Tests: `tests/test_x64_recomp.py` grows from 75 to 90 tests (69 exec tests) with 15 new
+  regression tests covering the items above.
+
+## 2026-12-26 — arm64 recompiler: DPPS, DPPD, MPSADBW, PHMINPOSUW
+
+- `tools/x64_recomp.py` adds the last four legacy SSE4.1 mnemonics: `dpps`/`dppd` (masked dot
+  product: imm8[7:4] selects the products, imm8[3:0] the result lanes; disabled products are
+  +0.0, enabled products are added in the x86 pairwise order `(p0+p1)+(p2+p3)` / `p0+p1`),
+  `mpsadbw` (eight sliding 4-byte SADs: imm8[1:0] source offset, imm8[2] destination start,
+  imm8[7:3] ignored) and `phminposuw` (minimum unsigned word of the source, index in bits 18:16,
+  lowest index wins ties). Coverage is now 225 legacy SIMD mnemonics (SSE through SSE4.1 complete)
+  plus `popcnt`.
+- Still unhandled (generic hazard, `brk`): `crc32`, `pcmpestr*`/`pcmpistr*`, VEX/AVX, MMX.
+  Limits: no MXCSR model; NaN sign/payload of non-sqrt invalid operations can differ; no alignment
+  faults.
+- Tests: `tests/test_x64_recomp.py` grows from 74 to 75 tests; one encoding for each of the 225 SIMD
+  mnemonics is decoded and translated; `ExecSseExtTests` checks 83 more golden results for the four
+  new instructions (register and memory sources, self-aliased operands, masked NaN/Inf lanes,
+  zero masks, tie and unsigned cases), hand-computed from the Intel operation pseudocode; total
+  509 golden checks. These checks ran under Unicorn arm64 emulation on the development PC
+  (QEMU was not available there). `docs/mobile.md` and `docs/index.html` are updated.
+
 ## 2026-12-26 — arm64 recompiler: SSE3 / SSSE3 / SSE4.1 and popcnt
 
 - `tools/x64_recomp.py` now decodes and translates 221 legacy SIMD mnemonics (SSE, SSE2, SSE3, SSSE3,

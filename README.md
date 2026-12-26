@@ -198,6 +198,13 @@ It needs your own copy of the package, about 400 GB of scratch space and the too
 [docs/BUILDING.md](docs/BUILDING.md). The state of each part, with its evidence, is in [ROADMAP.md](ROADMAP.md);
 the changes in [CHANGELOG.md](CHANGELOG.md).
 
+The arm64 recompiler (`tools/x64_recomp.py`) can be built as a standalone Windows program.
+`python -I scripts/build_vice_exe.py` builds `dist/vice-recomp.exe` and
+`dist/ViceRecomp-<version>-windows-x64.zip` (README, licence and SHA-256 inside), and a pushed
+`vice-recomp-*` tag lets the *Vice Recomp release* workflow publish the zip on the Releases page.
+In the exe, `--run` needs `qemu-system-aarch64`; the Python source also accepts the optional
+`unicorn` package. See [docs/mobile.md](docs/mobile.md).
+
 > [!WARNING]
 > **Project ReCity contains no game files, no keys and no executable, and it will not tell you how to obtain
 > them.** It only reads a package whose files are already plain on disk; it does not decrypt anything or bypass any

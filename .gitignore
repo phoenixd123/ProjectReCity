@@ -27,6 +27,7 @@ build/
 build-*/
 bin/
 obj/
+dist/
 __pycache__/
 .pytest_cache/
 *.pyc
