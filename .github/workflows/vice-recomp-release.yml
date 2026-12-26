@@ -1,0 +1,69 @@
+name: Vice Recomp release
+
+# Builds the standalone Windows exe (vice-recomp.exe) and its release zip. A tag named
+# vice-recomp-<version> (for example vice-recomp-2026.12.26) publishes a GitHub release with the
+# zip and its SHA-256; a manual run only builds and uploads them as workflow artifacts.
+on:
+  push:
+    tags: ["vice-recomp-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vice-recomp-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  windows-exe:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+      - name: Check the tag matches VERSION
+        if: startsWith(github.ref, 'refs/tags/vice-recomp-')
+        shell: bash
+        run: |
+          want="${GITHUB_REF_NAME#vice-recomp-}"
+          have=$(python -I -c "import sys; sys.path.insert(0, 'tools'); import x64_recomp; print(x64_recomp.VERSION)")
+          if [ "$want" != "$have" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match VERSION $have in tools/x64_recomp.py"
+            exit 1
+          fi
+      # QEMU is a separate program (GPL-2.0, not bundled): `--run` uses it, and the build script's
+      # smoke test then executes the hand-made fixture on the real emulator instead of only
+      # checking the "needs qemu-system-aarch64" error.
+      - name: Install QEMU for the --run smoke test
+        shell: bash
+        run: |
+          rc=0
+          choco install qemu -y --no-progress || rc=$?
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 3010 ]; then exit "$rc"; fi
+      - name: Run the recompiler tests
+        run: python -I tests/test_x64_recomp.py
+      - name: Build, smoke-test and zip vice-recomp.exe
+        run: python -I scripts/build_vice_exe.py --require-qemu
+      - name: Upload the zip and its checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vice-recomp-windows-x64
+          path: |
+            dist/*.zip
+            dist/*.sha256
+      - name: Publish the GitHub release
+        if: startsWith(github.ref, 'refs/tags/vice-recomp-')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          gh release create "$tag" dist/*.zip dist/*.sha256 \
+            --title "Vice Recomp ${tag#vice-recomp-}" --generate-notes
