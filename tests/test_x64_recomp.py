@@ -228,7 +228,7 @@ class DecodeTests(unittest.TestCase):
         self.assertEqual((ins.mnem, ins.ops), ("addpd", (("v", 0, 16), ("v", 1, 16))))
 
         # an SSE instruction outside the implemented subset stays the generic hazard
-        ins = self.one(asm("66 0f 60 c1"))       # punpcklbw xmm0,xmm1
+        ins = self.one(asm("66 0f 3a 40 c1 04"))  # dpps xmm0,xmm1,4
         self.assertEqual((ins.mnem, ins.kind), ("simd", "simd"))
 
     def test_sse_shift_rex_and_mmx_decode(self):
@@ -244,6 +244,42 @@ class DecodeTests(unittest.TestCase):
                 ins = self.one(asm(hx))
                 self.assertEqual((ins.mnem, ins.kind), ("simd", "simd"))
                 self.assertEqual(ins.size, 3)
+
+    def test_sse_ext_decode_forms(self):
+        ins = self.one(asm("66 0f 38 00 c1"))     # pshufb xmm0,xmm1
+        self.assertEqual((ins.mnem, ins.kind, ins.ops), ("pshufb", "simd", (("v", 0, 16), ("v", 1, 16))))
+        ins = self.one(asm("66 0f 38 00 47 10"))  # pshufb xmm0,[rdi+0x10]
+        self.assertEqual((ins.ops[1][0], ins.ops[1][1]["size"]), ("m", 16))
+        ins = self.one(asm("66 0f 3a 0c c1 05"))  # blendps xmm0,xmm1,5
+        self.assertEqual((ins.mnem, ins.ops[2]), ("blendps", ("i", 5, 1)))
+        ins = self.one(asm("66 0f 3a 0f c1 a5"))  # palignr xmm0,xmm1,0xa5
+        self.assertEqual((ins.mnem, ins.ops[2]), ("palignr", ("i", 0xA5, 1)))
+        ins = self.one(asm("66 0f 38 14 c1"))     # blendvps xmm0,xmm1
+        self.assertEqual(ins.mnem, "blendvps")
+        ins = self.one(asm("66 0f 38 17 c1"))     # ptest xmm0,xmm1
+        self.assertEqual((ins.mnem, ins.kind), ("ptest", "simd"))
+        ins = self.one(asm("0f 2f c1"))           # comiss xmm0,xmm1
+        self.assertEqual((ins.mnem, ins.ops[1]), ("comiss", ("v", 1, 4)))
+        ins = self.one(asm("66 0f 2e c1"))        # ucomisd xmm0,xmm1
+        self.assertEqual((ins.mnem, ins.ops[1]), ("ucomisd", ("v", 1, 8)))
+        ins = self.one(asm("66 48 0f 3a 16 c8 01"))  # pextrq rax,xmm1,1 (REX.W pextrd)
+        self.assertEqual((ins.ops[0], ins.ops[2]), (("r", 0, 8), ("i", 1, 1)))
+        ins = self.one(asm("66 48 0f 3a 22 c8 01"))  # pinsrq xmm1,rax,1 (REX.W pinsrd)
+        self.assertEqual((ins.ops[0], ins.ops[1]), (("v", 1, 16), ("r", 0, 8)))
+        ins = self.one(asm("66 0f 38 20 47 10"))  # pmovsxbw xmm0,[rdi+0x10]
+        self.assertEqual((ins.mnem, ins.ops[1][1]["size"]), ("pmovsxbw", 8))
+        ins = self.one(asm("f2 0f 12 c1"))        # movddup xmm0,xmm1
+        self.assertEqual((ins.mnem, ins.ops[1]), ("movddup", ("v", 1, 8)))
+        ins = self.one(asm("0f 12 c1"))           # movhlps xmm0,xmm1
+        self.assertEqual(ins.mnem, "movhlps")
+        ins = self.one(asm("66 0f 3a 21 c1 9d"))  # insertps xmm0,xmm1,0x9d
+        self.assertEqual((ins.mnem, ins.ops[1], ins.ops[2]), ("insertps", ("v", 1, 4), ("i", 0x9D, 1)))
+        ins = self.one(asm("f2 0f 70 c1 1b"))     # pshuflw xmm0,xmm1,0x1b
+        self.assertEqual(ins.mnem, "pshuflw")
+        for hx in ("f3 0f b8 c0", "f3 48 0f b8 c1", "f3 0f b8 47 10"):
+            with self.subTest(hx=hx):
+                ins = self.one(asm(hx))           # popcnt r32 / r64 / m32
+                self.assertEqual((ins.mnem, ins.kind), ("popcnt", "alu"))
 
 
 def run(code):
@@ -797,6 +833,708 @@ class ExecTests(unittest.TestCase):
                     self.assertEqual(self._fold_bin(a, b, ophex), _fold128(bytes.fromhex(out)))
 
 
+# ---------------------------------------------------------------------------
+# SSE3 / SSSE3 / SSE4.1 / popcnt golden data and tests.  Every expected value
+# below came from running the same instruction on a native x86-64 CPU (the
+# oracle only produced numbers; the encodings and fixtures are hand-written).
+# ---------------------------------------------------------------------------
+
+_G_INPUTS = {
+    'a': '00017f80ff10fe55aa33cc0ff0817e40',
+    'b': '01ff0180017f02aa55cc33f00f7f80c0',
+    'w': '0080ffff0080000100017fff00008000',
+    'w2': 'ffff8000007f0001ff7f0002010080ff',
+    'f': '0000c03f000020c00000803e00007040',
+    'g': '000000bf00001040000000800000803f',
+    'fn': '0000c03f0000c07f000080c0000080ff',
+    'd': '000000000000f83f00000000000002c0',
+    'e': '000000000000e0bf0000000000000240',
+    'dn': '000000000000f87f00000000000002c0',
+    'nan0': '0000c07f0000803f0000004000004040',
+    'dnan0': '000000000000f87f000000000000f03f',
+    'd35': '0000000000000c4000000000000002c0',
+    'i4': 'fbffffff070000006079fefff0ffff7f',
+    'j4': '03000000f8ffffff50c3000010000000',
+    'bigf': '5ed0324f5ed032cf0000004f0000c07f',
+    'bigd': '000000c00b5ae641000000c00b5ae6c1',
+    'sh1': '03000000000000000000000000000000',
+    'sh2': '07000000000000000000000000000000',
+    'sh35': '23000000000000000000000000000000',
+    'cnf': '0000c03f0000c07f000080c00000c07f',
+    'cng': '0000c07f000010400000c07f000000bf',
+    'cnd': '000000000000f87f000000000000f4bf',
+    'cne': '000000000000e83f000000000000f87f',
+    'cnfs': '0000c07f0000803f0000004000004040',
+    'cngs': '0000003f0000803f0000004000004040',
+    'cnfs2': '000060400000803f0000004000004040',
+    'cngs2': '0000c07f0000803f0000004000004040',
+    'negf': '000080c0000080bf000010c1000080be',
+    'negd': '00000000000010c000000000000022c0',
+}
+_G_VEC = (
+    ('punpcklbw', '660f60c1', 'a', 'b', '000101ff7f018080ff01107ffe0255aa'),
+    ('punpcklwd', '660f61c1', 'a', 'b', '000101ff7f800180ff10017ffe5502aa'),
+    ('punpckldq', '660f62c1', 'a', 'b', '00017f8001ff0180ff10fe55017f02aa'),
+    ('punpcklqdq', '660f6cc1', 'a', 'b', '00017f80ff10fe5501ff0180017f02aa'),
+    ('punpckhbw', '660f68c1', 'a', 'b', 'aa5533cccc330ff0f00f817f7e8040c0'),
+    ('punpckhwd', '660f69c1', 'a', 'b', 'aa3355cccc0f33f0f0810f7f7e4080c0'),
+    ('punpckhdq', '660f6ac1', 'a', 'b', 'aa33cc0f55cc33f0f0817e400f7f80c0'),
+    ('punpckhqdq', '660f6dc1', 'a', 'b', 'aa33cc0ff0817e4055cc33f00f7f80c0'),
+    ('unpcklps', '0f14c1', 'a', 'b', '00017f8001ff0180ff10fe55017f02aa'),
+    ('unpckhps', '0f15c1', 'a', 'b', 'aa33cc0f55cc33f0f0817e400f7f80c0'),
+    ('unpcklpd', '660f14c1', 'd', 'e', '000000000000f83f000000000000e0bf'),
+    ('unpckhpd', '660f15c1', 'd', 'e', '00000000000002c00000000000000240'),
+    ('packsswb', '660f63c1', 'a', 'b', '7f807f7f7f7f807f80807f8080807f80'),
+    ('packssdw', '660f6bc1', 'i4', 'j4', 'fbff07000080ff7f0300f8ffff7f1000'),
+    ('packuswb', '660f67c1', 'a', 'b', 'ff00ffffffff00ff0000ff000000ff00'),
+    ('packusdw', '660f382bc1', 'i4', 'j4', '000007000000ffff0300000050c31000'),
+    ('pmullw', '660fd5c1', 'w', 'w2', '008080ff0000000000ff00fe000000c0'),
+    ('pmulhw', '660fe5c1', 'w', 'w2', '0000ffff80c001007f00feff0000ffff'),
+    ('pmulhuw', '660fe4c1', 'w', 'w2', 'ff7f7f00803f01007f00fe0100007f00'),
+    ('pmulld', '660f3840c1', 'i4', 'j4', 'f1ffffffc8ffffff000efad500ffffff'),
+    ('pmuldq', '660f3828c1', 'i4', 'j4', 'f1ffffffffffffff000efad5feffffff'),
+    ('pmuludq', '660ff4c1', 'a', 'b', '00017e03fe804040729fd6a2b9a2d20e'),
+    ('pmaddwd', '660ff5c1', 'w', 'w2', '807f0000000081c000fd7e0000c0ffff'),
+    ('pmulhrsw', '660f380bc1', 'w', 'w2', '01000000008102000001feff00000000'),
+    ('pmaddubsw', '660f3804c1', 'a', 'b', 'ffff7fc0ef086ee5162eb4270f4e00b1'),
+    ('psadbw', '660ff6c1', 'a', 'b', '3b04000000000000cd03000000000000'),
+    ('phaddw', '660f3801c1', 'w', 'w2', 'ff7f00817f0080007f000080ff8181ff'),
+    ('phaddd', '660f3802c1', 'i4', 'j4', '020000005079fe7ffbffffff60c30000'),
+    ('phaddsw', '660f3803c1', 'w', 'w2', '008000817f0080007f00ff7fff7f81ff'),
+    ('phsubw', '660f3805c1', 'w', 'w2', '0180007f810180ff7fff007eff7d8100'),
+    ('phsubd', '660f3806c1', 'i4', 'j4', 'f4ffffff7079fe7f0b00000040c30000'),
+    ('phsubsw', '660f3807c1', 'w', 'w2', '01800080810180ff7fff007eff7d8100'),
+    ('psignb', '660f3808c1', 'a', 'b', '00ff7f80ff10feabaacdccf1f08182c0'),
+    ('psignw', '660f3809c1', 'w', 'w2', '0080ffff0080000100017fff000080ff'),
+    ('psignd', '660f380ac1', 'i4', 'j4', 'fbfffffff9ffffff6079fefff0ffff7f'),
+    ('pabsb', '660f381cc1', 'a', 'a', '00017f80011002555633340f107f7e40'),
+    ('pabsw', '660f381dc1', 'w', 'w', '00800100008000010001810000008000'),
+    ('pabsd', '660f381ec1', 'i4', 'i4', '0500000007000000a0860100f0ffff7f'),
+    ('pminsb', '660f3838c1', 'a', 'b', '00ff0180ff10feaaaaccccf0f08180c0'),
+    ('pminsd', '660f3839c1', 'i4', 'j4', 'fbfffffff8ffffff6079feff10000000'),
+    ('pminuw', '660f383ac1', 'w', 'w2', '00808000007f00010001000200008000'),
+    ('pminud', '660f383bc1', 'i4', 'j4', '030000000700000050c3000010000000'),
+    ('pmaxsb', '660f383cc1', 'a', 'b', '01017f80017f02555533330f0f7f7e40'),
+    ('pmaxsd', '660f383dc1', 'i4', 'j4', '030000000700000050c30000f0ffff7f'),
+    ('pmaxuw', '660f383ec1', 'w', 'w2', 'ffffffff00800001ff7f7fff010080ff'),
+    ('pmaxud', '660f383fc1', 'i4', 'j4', 'fbfffffff8ffffff6079fefff0ffff7f'),
+    ('pminsw', '660feac1', 'w', 'w2', '0080ffff0080000100017fff000080ff'),
+    ('pmaxsw', '660feec1', 'w', 'w2', 'ffff8000007f0001ff7f000201008000'),
+    ('pminub', '660fdac1', 'a', 'b', '00010180011002555533330f0f7f7e40'),
+    ('pmaxub', '660fdec1', 'a', 'b', '01ff7f80ff7ffeaaaaccccf0f08180c0'),
+    ('pshufb', '660f3800c1', 'a', 'b', '0100010001407f001000800040400000'),
+    ('palignr', '660f3a0fc108', 'a', 'b', '55cc33f00f7f80c000017f80ff10fe55'),
+    ('shufps', '0fc6c11b', 'a', 'b', 'f0817e40aa33cc0f017f02aa01ff0180'),
+    ('shufpd', '660fc6c101', 'd', 'e', '00000000000002c0000000000000e0bf'),
+    ('pshuflw', 'f20f70c11b', 'a', 'b', '02aa017f018001ff55cc33f00f7f80c0'),
+    ('pshufhw', 'f30f70c1e4', 'a', 'b', '01ff0180017f02aa55cc33f00f7f80c0'),
+    ('blendps', '660f3a0cc10a', 'f', 'g', '0000c03f000010400000803e0000803f'),
+    ('blendpd', '660f3a0dc101', 'd', 'e', '000000000000e0bf00000000000002c0'),
+    ('pblendw', '660f3a0ec1f0', 'a', 'b', '00017f80ff10fe5555cc33f00f7f80c0'),
+    ('blendvps', '660f3814c1', 'a', 'b', '01ff0180ff10fe55aa33cc0ff0817e40'),
+    ('blendvpd', '660f3815c1', 'd', 'e', '000000000000f83f0000000000000240'),
+    ('pblendvb', '660f3810c1', 'a', 'b', '00017f80011002555533330f0f7f7e40'),
+    ('insertps', '660f3a21c19d', 'a', 'b', '0000000055cc33f00000000000000000'),
+    ('cmpps', '0fc2c101', 'f', 'g', '00000000ffffffff0000000000000000'),
+    ('cmppd', '660fc2c103', 'd', 'e', '00000000000000000000000000000000'),
+    ('cmpss', 'f30fc2c100', 'f', 'g', '00000000000020c00000803e00007040'),
+    ('cmpsd', 'f20fc2c102', 'd', 'e', '000000000000000000000000000002c0'),
+    ('minps', '0f5dc1', 'f', 'g', '000000bf000020c0000000800000803f'),
+    ('maxps', '0f5fc1', 'fn', 'g', '0000c03f00001040000000800000803f'),
+    ('minpd', '660f5dc1', 'd', 'e', '000000000000e0bf00000000000002c0'),
+    ('maxpd', '660f5fc1', 'dn', 'e', '000000000000e0bf0000000000000240'),
+    ('minss', 'f30f5dc1', 'f', 'g', '000000bf000020c00000803e00007040'),
+    ('maxss', 'f30f5fc1', 'fn', 'g', '0000c03f0000c07f000080c0000080ff'),
+    ('minsd', 'f20f5dc1', 'd', 'e', '000000000000e0bf00000000000002c0'),
+    ('maxsd', 'f20f5fc1', 'dn', 'e', '000000000000e0bf00000000000002c0'),
+    ('addsubps', 'f20fd0c1', 'f', 'g', '00000040000080be0000803e00009840'),
+    ('addsubpd', '660fd0c1', 'd', 'e', '00000000000000400000000000000000'),
+    ('haddps', 'f20f7cc1', 'f', 'g', '000080bf000080400000e03f0000803f'),
+    ('haddpd', '660f7cc1', 'd', 'e', '000000000000e8bf000000000000fc3f'),
+    ('hsubps', 'f20f7dc1', 'f', 'g', '00008040000060c0000030c0000080bf'),
+    ('hsubpd', '660f7dc1', 'd', 'e', '0000000000000e4000000000000006c0'),
+    ('movddup', 'f20f12c1', 'd', 'e', '000000000000e0bf000000000000e0bf'),
+    ('movsldup', 'f30f12c1', 'f', 'g', '000000bf000000bf0000008000000080'),
+    ('movshdup', 'f30f16c1', 'f', 'g', '00001040000010400000803f0000803f'),
+    ('movhlps', '0f12c1', 'a', 'b', '55cc33f00f7f80c0aa33cc0ff0817e40'),
+    ('movlhps', '0f16c1', 'a', 'b', '00017f80ff10fe5501ff0180017f02aa'),
+    ('sqrtps', '0f51c1', 'f', 'g', '0000c0ff0000c03f000000800000803f'),
+    ('sqrtps_neg', '0f51c1', 'fn', 'g', '0000c0ff0000c03f000000800000803f'),
+    ('sqrtpd', '660f51c1', 'd', 'e', '000000000000f8ff000000000000f83f'),
+    ('sqrtss_neg', 'f30f51c1', 'fn', 'g', '0000c0ff0000c07f000080c0000080ff'),
+    ('sqrtsd_neg', 'f20f51c1', 'dn', 'e', '000000000000f8ff00000000000002c0'),
+    ('cvtps2pd', '0f5ac1', 'f', 'g', '000000000000e0bf0000000000000240'),
+    ('cvtpd2ps', '660f5ac1', 'd', 'e', '000000bf000010400000000000000000'),
+    ('cvtdq2pd', 'f30fe6c1', 'i4', 'j4', '000000000000084000000000000020c0'),
+    ('cvtdq2ps', '0f5bc1', 'i4', 'j4', '00004040000000c10050434700008041'),
+    ('cvtps2dq', '660f5bc1', 'f', 'g', '00000000020000000000000001000000'),
+    ('cvtps2dq_big', '660f5bc1', 'bigf', 'g', '00000000020000000000000001000000'),
+    ('cvttps2dq_big', 'f30f5bc1', 'bigf', 'g', '00000000020000000000000001000000'),
+    ('cvtpd2dq', 'f20fe6c1', 'd', 'e', '00000000020000000000000000000000'),
+    ('cvtpd2dq_big', 'f20fe6c1', 'bigd', 'e', '00000000020000000000000000000000'),
+    ('cvttpd2dq_big', '660fe6c1', 'bigd', 'e', '00000000020000000000000000000000'),
+    ('cvtss2sd', 'f30f5ac1', 'f', 'g', '000000000000e0bf0000803e00007040'),
+    ('cvtsd2ss', 'f20f5ac1', 'd', 'e', '000000bf0000f83f00000000000002c0'),
+    ('roundps', '660f3a08c102', 'f', 'g', '0000008000004040000000800000803f'),
+    ('roundpd', '660f3a09c101', 'd', 'e', '000000000000f0bf0000000000000040'),
+    ('roundss', '660f3a0ac103', 'f', 'g', '00000080000020c00000803e00007040'),
+    ('roundsd', '660f3a0bc10a', 'd', 'e', '000000000000008000000000000002c0'),
+    ('psllw3', '660ff1c1', 'w', 'sh1', '0000f8ff000000080008f8fb00000004'),
+    ('psrlw3', '660fd1c1', 'w', 'sh1', '0010ff1f001020002000ef1f00001000'),
+    ('psraw3', '660fe1c1', 'w', 'sh1', '00f0ffff00f020002000efff00001000'),
+    ('pslld3', '660ff2c1', 'i4', 'sh1', 'd8ffffff3800000000cbf3ff80ffffff'),
+    ('psrld3', '660fd2c1', 'i4', 'sh1', 'ffffff1f000000002ccfff1ffeffff0f'),
+    ('psrad3', '660fe2c1', 'i4', 'sh1', 'ffffffff000000002ccffffffeffff0f'),
+    ('psllq3', '660ff3c1', 'a', 'sh1', '0008f803fc87f0af509d617e800ff403'),
+    ('psrlq3', '660fd3c1', 'a', 'sh1', '20e00ff01fc2bf0a7586f9013ed00f08'),
+    ('psraw7', '660fe1c1', 'w', 'sh2', '00ffffff00ff02000200feff00000100'),
+    ('psrad35', '660fe2c1', 'i4', 'sh35', 'ffffffff00000000ffffffff00000000'),
+    ('psrlw35', '660fd1c1', 'w', 'sh35', '00000000000000000000000000000000'),
+    ('psllw35', '660ff1c1', 'w', 'sh35', '00000000000000000000000000000000'),
+)
+_G_MEM = (
+    ('paddd/m', '660ffe4710', 'a', 'b', '0100810000900000ffffffffff00ff00'),
+    ('pand/m', '660fdb4710', 'a', 'b', '00010180011002000000000000010040'),
+    ('pshufb/m', '660f38004710', 'a', 'b', '0100010001407f001000800040400000'),
+    ('palignr/m', '660f3a0f471003', 'a', 'b', '80017f02aa55cc33f00f7f80c000017f'),
+    ('pblendw/m', '660f3a0e4710f0', 'a', 'b', '00017f80ff10fe5555cc33f00f7f80c0'),
+    ('pmuldq/m', '660f38284710', 'i4', 'j4', 'f1ffffffffffffff000efad5feffffff'),
+    ('pmovsxbq/m', '660f38224710', 'a', 'b', '0100000000000000ffffffffffffffff'),
+    ('pmovzxbq/m', '660f38324710', 'a', 'b', '0100000000000000ff00000000000000'),
+    ('blendvps/m', '660f38144710', 'a', 'b', '01ff0180ff10fe55aa33cc0ff0817e40'),
+    ('insertps/m', '660f3a2147109d', 'a', 'b', '0000000001ff01800000000000000000'),
+    ('roundps/m', '660f3a08471002', 'f', 'g', '0000008000004040000000800000803f'),
+    ('roundsd/m', '660f3a0b47100a', 'd', 'e', '000000000000008000000000000002c0'),
+    ('sqrtps/m', '0f514710', 'f', 'fn', '71c49c3f0000c07f0000c0ff0000c0ff'),
+    ('sqrtss/m', 'f30f514710', 'f', 'fn', '71c49c3f000020c00000803e00007040'),
+    ('sqrtsd/m', 'f20f514710', 'd', 'dn', '000000000000f87f00000000000002c0'),
+    ('cvtps2pd/m', '0f5a4710', 'a', 'f', '000000000000f83f00000000000004c0'),
+    ('cvtss2sd/m', 'f30f5a4710', 'f', 'g', '000000000000e0bf0000803e00007040'),
+    ('cvtsd2ss/m', 'f20f5a4710', 'd', 'e', '000000bf0000f83f00000000000002c0'),
+    ('addsubps/m', 'f20fd04710', 'f', 'g', '00000040000080be0000803e00009840'),
+    ('psraw/m', '660fe14710', 'w', 'sh1', '00f0ffff00f020002000efff00001000'),
+    ('psrad/m', '660fe24710', 'i4', 'sh1', 'ffffffff000000002ccffffffeffff0f'),
+    ('pslld/m', '660ff24710', 'i4', 'sh1', 'd8ffffff3800000000cbf3ff80ffffff'),
+    ('movntdqa/m', '660f382a4710', 'a', 'b', '01ff0180017f02aa55cc33f00f7f80c0'),
+    ('lddqu/m', 'f20ff04710', 'a', 'b', '01ff0180017f02aa55cc33f00f7f80c0'),
+)
+_G_GPR = (
+    ('movmskps', '0f50c0', 'a', 1),
+    ('movmskpd', '660f50c0', 'a', 0),
+    ('pmovmskb', '660fd7c0', 'a', 13656),
+    ('pextrb', '660f3a14c803', 'a', 0),
+    ('pextrw', '660fc5c005', 'a', 4044),
+    ('pextrd', '660f3a16c002', 'a', 265040810),
+    ('extractps', '660f3a17c001', 'a', 1442713855),
+    ('movd_r', '660f7ec0', 'a', 2155806976),
+    ('cvtss2si', 'f30f2dc0', 'f', 2),
+    ('cvttss2si', 'f30f2cc0', 'fn', 1),
+    ('cvtsd2si', 'f20f2dc0', 'd', 2),
+    ('cvttsd2si_nan', 'f20f2cc0', 'dn', 2147483648),
+    ('cvttss2si_big', 'f30f2cc0', 'bigf', 2147483648),
+    ('cvttsd2si_big', 'f20f2cc0', 'bigd', 2147483648),
+)
+_G_GPR64 = (
+    ('movq_r', '66480f7ec0', 'a', 3582005759),
+    ('pextrq', '66480f3a16c001', 'a', 1337111130),
+    ('cvtss2si64', 'f3480f2dc0', 'f', 2),
+    ('cvttss2si64_nan', 'f3480f2cc0', 'fn', 1),
+    ('cvtsd2si64', 'f2480f2dc0', 'd35', 4),
+    ('cvttsd2si64', 'f2480f2cc0', 'd35', 3),
+    ('cvtsd2si64_e', 'f2480f2dc0', 'e', 0),
+)
+_G_INS = (
+    ('pinsrb', '660f3a20c003', 'a', 171, 2972951461),
+    ('pinsrw', '660fc4c005', 'a', 2004336367, 722510757),
+    ('pinsrd', '660f3a22c002', 'a', 3735928559, 1263677152),
+    ('pinsrq', '66480f3a22c001', 'a', 1234605616436508552, 2445628723),
+    ('movd_i', '660f6ec0', 'a', 3735928559, 3735928559),
+    ('movq_i', '66480f6ec0', 'a', 1234605616436508552, 1145324748),
+    ('cvtsi2ss', 'f30f2ac0', 'a', 18446744073709551611, 3672941221),
+    ('cvtsi2ss64', 'f3480f2ac0', 'a', 1099511627776, 1238147749),
+    ('cvtsi2sd', 'f20f2ac0', 'a', 18446744073709551611, 2410066522),
+    ('cvtsi2sd64', 'f2480f2ac0', 'a', 1099511627776, 230863450),
+)
+_G_POPCNT = (
+    ('popcnt64/0', 'f3480fb8c0', 0, 0, 2),
+    ('popcnt32/0', 'f30fb8c0', 0, 0, 2),
+    ('popcnt64/1', 'f3480fb8c0', 1, 1, 0),
+    ('popcnt32/1', 'f30fb8c0', 1, 1, 0),
+    ('popcnt64/ff', 'f3480fb8c0', 255, 8, 0),
+    ('popcnt32/ff', 'f30fb8c0', 255, 8, 0),
+    ('popcnt64/f0f0', 'f3480fb8c0', 61680, 8, 0),
+    ('popcnt32/f0f0', 'f30fb8c0', 61680, 8, 0),
+    ('popcnt64/123456789abcdef', 'f3480fb8c0', 81985529216486895, 32, 0),
+    ('popcnt32/123456789abcdef', 'f30fb8c0', 81985529216486895, 20, 0),
+    ('popcnt64/ffffffffffffffff', 'f3480fb8c0', 18446744073709551615, 64, 0),
+    ('popcnt32/ffffffffffffffff', 'f30fb8c0', 18446744073709551615, 32, 0),
+    ('popcnt/m32', 'f30fb84710', None, 11, 0),
+    ('popcnt64/m', 'f3480fb84710', None, 24, 0),
+)
+_G_FLAGS = (
+    ('comiss/lt', '0f2fc1', 'f', 'g', 0),
+    ('comiss/gt', '0f2fc1', 'g', 'f', 1),
+    ('comiss/eq', '0f2fc1', 'f', 'f', 2),
+    ('comiss/nan', '0f2fc1', 'nan0', 'g', 7),
+    ('comiss/nan7', '0f2fc1', 'g', 'nan0', 7),
+    ('ucomiss/lt', '0f2ec1', 'f', 'g', 0),
+    ('ucomiss/gt', '0f2ec1', 'g', 'f', 1),
+    ('ucomiss/eq', '0f2ec1', 'f', 'f', 2),
+    ('ucomiss/nan', '0f2ec1', 'nan0', 'g', 7),
+    ('ucomiss/nan7', '0f2ec1', 'g', 'nan0', 7),
+    ('comisd/lt', '660f2fc1', 'd', 'e', 0),
+    ('comisd/gt', '660f2fc1', 'e', 'd', 1),
+    ('comisd/eq', '660f2fc1', 'd', 'd', 2),
+    ('comisd/nan', '660f2fc1', 'dnan0', 'e', 7),
+    ('comisd/nan7', '660f2fc1', 'e', 'dnan0', 7),
+    ('ucomisd/lt', '660f2ec1', 'd', 'e', 0),
+    ('ucomisd/gt', '660f2ec1', 'e', 'd', 1),
+    ('ucomisd/eq', '660f2ec1', 'd', 'd', 2),
+    ('ucomisd/nan', '660f2ec1', 'dnan0', 'e', 7),
+    ('ucomisd/nan7', '660f2ec1', 'e', 'dnan0', 7),
+    ('ptest/ab', '660f3817c1', 'a', 'b', 0),
+    ('ptest/a0', '660f3817c1', 'a', 'zero', 3),
+    ('ptest/0a', '660f3817c1', 'zero', 'a', 2),
+    ('ptest/00', '660f3817c1', 'zero', 'zero', 3),
+    ('comiss/m', '0f2f4710', 'f', 'g', 0),
+    ('ptest/m', '660f38174710', 'a', 'b', 0),
+    ('ucomisd/m', '660f2f4710', 'd', 'e', 0),
+)
+_G_CMP = (
+    ('cmpps/0/f', '0fc2c100', 'f', 'g', (0, 0, 0, 0)),
+    ('cmpps/0/cnf', '0fc2c100', 'cnf', 'cng', (0, 0, 0, 0)),
+    ('cmpps/1/f', '0fc2c101', 'f', 'g', (0, 4294967295, 0, 0)),
+    ('cmpps/1/cnf', '0fc2c101', 'cnf', 'cng', (0, 0, 0, 0)),
+    ('cmpps/2/f', '0fc2c102', 'f', 'g', (0, 4294967295, 0, 0)),
+    ('cmpps/2/cnf', '0fc2c102', 'cnf', 'cng', (0, 0, 0, 0)),
+    ('cmpps/3/f', '0fc2c103', 'f', 'g', (0, 0, 0, 0)),
+    ('cmpps/3/cnf', '0fc2c103', 'cnf', 'cng', (4294967295, 4294967295, 4294967295, 4294967295)),
+    ('cmpps/4/f', '0fc2c104', 'f', 'g', (4294967295, 4294967295, 4294967295, 4294967295)),
+    ('cmpps/4/cnf', '0fc2c104', 'cnf', 'cng', (4294967295, 4294967295, 4294967295, 4294967295)),
+    ('cmpps/5/f', '0fc2c105', 'f', 'g', (4294967295, 0, 4294967295, 4294967295)),
+    ('cmpps/5/cnf', '0fc2c105', 'cnf', 'cng', (4294967295, 4294967295, 4294967295, 4294967295)),
+    ('cmpps/6/f', '0fc2c106', 'f', 'g', (4294967295, 0, 4294967295, 4294967295)),
+    ('cmpps/6/cnf', '0fc2c106', 'cnf', 'cng', (4294967295, 4294967295, 4294967295, 4294967295)),
+    ('cmpps/7/f', '0fc2c107', 'f', 'g', (4294967295, 4294967295, 4294967295, 4294967295)),
+    ('cmpps/7/cnf', '0fc2c107', 'cnf', 'cng', (0, 0, 0, 0)),
+    ('cmppd/0/d', '660fc2c100', 'd', 'e', (0, 0, 0, 0)),
+    ('cmppd/0/cnd', '660fc2c100', 'cnd', 'cne', (0, 0, 0, 0)),
+    ('cmppd/1/d', '660fc2c101', 'd', 'e', (0, 0, 4294967295, 4294967295)),
+    ('cmppd/1/cnd', '660fc2c101', 'cnd', 'cne', (0, 0, 0, 0)),
+    ('cmppd/2/d', '660fc2c102', 'd', 'e', (0, 0, 4294967295, 4294967295)),
+    ('cmppd/2/cnd', '660fc2c102', 'cnd', 'cne', (0, 0, 0, 0)),
+    ('cmppd/3/d', '660fc2c103', 'd', 'e', (0, 0, 0, 0)),
+    ('cmppd/3/cnd', '660fc2c103', 'cnd', 'cne', (4294967295, 4294967295, 4294967295, 4294967295)),
+    ('cmppd/4/d', '660fc2c104', 'd', 'e', (4294967295, 4294967295, 4294967295, 4294967295)),
+    ('cmppd/4/cnd', '660fc2c104', 'cnd', 'cne', (4294967295, 4294967295, 4294967295, 4294967295)),
+    ('cmppd/5/d', '660fc2c105', 'd', 'e', (4294967295, 4294967295, 0, 0)),
+    ('cmppd/5/cnd', '660fc2c105', 'cnd', 'cne', (4294967295, 4294967295, 4294967295, 4294967295)),
+    ('cmppd/6/d', '660fc2c106', 'd', 'e', (4294967295, 4294967295, 0, 0)),
+    ('cmppd/6/cnd', '660fc2c106', 'cnd', 'cne', (4294967295, 4294967295, 4294967295, 4294967295)),
+    ('cmppd/7/d', '660fc2c107', 'd', 'e', (4294967295, 4294967295, 4294967295, 4294967295)),
+    ('cmppd/7/cnd', '660fc2c107', 'cnd', 'cne', (0, 0, 0, 0)),
+    ('cmpss/0/f', 'f30fc2c100', 'f', 'g', (0,)),
+    ('cmpss/0/cnfs', 'f30fc2c100', 'cnfs', 'cngs', (0,)),
+    ('cmpss/0/cnfs2', 'f30fc2c100', 'cnfs2', 'cngs2', (0,)),
+    ('cmpss/1/f', 'f30fc2c101', 'f', 'g', (0,)),
+    ('cmpss/1/cnfs', 'f30fc2c101', 'cnfs', 'cngs', (0,)),
+    ('cmpss/1/cnfs2', 'f30fc2c101', 'cnfs2', 'cngs2', (0,)),
+    ('cmpss/2/f', 'f30fc2c102', 'f', 'g', (0,)),
+    ('cmpss/2/cnfs', 'f30fc2c102', 'cnfs', 'cngs', (0,)),
+    ('cmpss/2/cnfs2', 'f30fc2c102', 'cnfs2', 'cngs2', (0,)),
+    ('cmpss/3/f', 'f30fc2c103', 'f', 'g', (0,)),
+    ('cmpss/3/cnfs', 'f30fc2c103', 'cnfs', 'cngs', (4294967295,)),
+    ('cmpss/3/cnfs2', 'f30fc2c103', 'cnfs2', 'cngs2', (4294967295,)),
+    ('cmpss/4/f', 'f30fc2c104', 'f', 'g', (4294967295,)),
+    ('cmpss/4/cnfs', 'f30fc2c104', 'cnfs', 'cngs', (4294967295,)),
+    ('cmpss/4/cnfs2', 'f30fc2c104', 'cnfs2', 'cngs2', (4294967295,)),
+    ('cmpss/5/f', 'f30fc2c105', 'f', 'g', (4294967295,)),
+    ('cmpss/5/cnfs', 'f30fc2c105', 'cnfs', 'cngs', (4294967295,)),
+    ('cmpss/5/cnfs2', 'f30fc2c105', 'cnfs2', 'cngs2', (4294967295,)),
+    ('cmpss/6/f', 'f30fc2c106', 'f', 'g', (4294967295,)),
+    ('cmpss/6/cnfs', 'f30fc2c106', 'cnfs', 'cngs', (4294967295,)),
+    ('cmpss/6/cnfs2', 'f30fc2c106', 'cnfs2', 'cngs2', (4294967295,)),
+    ('cmpss/7/f', 'f30fc2c107', 'f', 'g', (4294967295,)),
+    ('cmpss/7/cnfs', 'f30fc2c107', 'cnfs', 'cngs', (0,)),
+    ('cmpss/7/cnfs2', 'f30fc2c107', 'cnfs2', 'cngs2', (0,)),
+    ('cmpsd/0/d', 'f20fc2c100', 'd', 'e', (0,)),
+    ('cmpsd/0/cnfs', 'f20fc2c100', 'cnfs', 'cngs', (0,)),
+    ('cmpsd/0/cnfs2', 'f20fc2c100', 'cnfs2', 'cngs2', (0,)),
+    ('cmpsd/1/d', 'f20fc2c101', 'd', 'e', (0,)),
+    ('cmpsd/1/cnfs', 'f20fc2c101', 'cnfs', 'cngs', (0,)),
+    ('cmpsd/1/cnfs2', 'f20fc2c101', 'cnfs2', 'cngs2', (4294967295,)),
+    ('cmpsd/2/d', 'f20fc2c102', 'd', 'e', (0,)),
+    ('cmpsd/2/cnfs', 'f20fc2c102', 'cnfs', 'cngs', (0,)),
+    ('cmpsd/2/cnfs2', 'f20fc2c102', 'cnfs2', 'cngs2', (4294967295,)),
+    ('cmpsd/3/d', 'f20fc2c103', 'd', 'e', (0,)),
+    ('cmpsd/3/cnfs', 'f20fc2c103', 'cnfs', 'cngs', (0,)),
+    ('cmpsd/3/cnfs2', 'f20fc2c103', 'cnfs2', 'cngs2', (0,)),
+    ('cmpsd/4/d', 'f20fc2c104', 'd', 'e', (4294967295,)),
+    ('cmpsd/4/cnfs', 'f20fc2c104', 'cnfs', 'cngs', (4294967295,)),
+    ('cmpsd/4/cnfs2', 'f20fc2c104', 'cnfs2', 'cngs2', (4294967295,)),
+    ('cmpsd/5/d', 'f20fc2c105', 'd', 'e', (4294967295,)),
+    ('cmpsd/5/cnfs', 'f20fc2c105', 'cnfs', 'cngs', (4294967295,)),
+    ('cmpsd/5/cnfs2', 'f20fc2c105', 'cnfs2', 'cngs2', (0,)),
+    ('cmpsd/6/d', 'f20fc2c106', 'd', 'e', (4294967295,)),
+    ('cmpsd/6/cnfs', 'f20fc2c106', 'cnfs', 'cngs', (4294967295,)),
+    ('cmpsd/6/cnfs2', 'f20fc2c106', 'cnfs2', 'cngs2', (0,)),
+    ('cmpsd/7/d', 'f20fc2c107', 'd', 'e', (4294967295,)),
+    ('cmpsd/7/cnfs', 'f20fc2c107', 'cnfs', 'cngs', (4294967295,)),
+    ('cmpsd/7/cnfs2', 'f20fc2c107', 'cnfs2', 'cngs2', (4294967295,)),
+)
+_G_LANE = (
+    ('cvtps2pd', '0f5ac1', 'f', 'g', (0, 3219128320, 0, 1073872896)),
+    ('cvtps2pd/m', '0f5a4710', 'f', 'g', (0, 3219128320, 0, 1073872896)),
+    ('sqrtps_allneg', '0f51c1', 'negf', 'g', (4290772992, 1069547520, 2147483648, 1065353216)),
+    ('sqrtpd_allneg', '660f51c1', 'negd', 'e', (0, 4294443008, 0, 1073217536)),
+    ('pshufb', '660f3800c1', 'a', 'b', (65537, 8339457, 8388624, 16448)),
+    ('pshuflw', 'f20f70c11b', 'a', 'b', (2130815490, 4278288385, 4029926485, 3229646607)),
+    ('cvtpd2dq_big', 'f20fe6c1', 'bigd', 'e', (0, 2, 0, 0)),
+    ('cvtps2dq_big', '660f5bc1', 'bigf', 'g', (0, 2, 0, 1)),
+)
+_G_BLEND = (
+    ('blendvps/xmm1', '660f3814c8', '00017f80ff10fe55aa33cc0ff0817e40', '01ff0180017f02aa55cc33f00f7f80c0', '00017f80017f02aa55cc33f00f7f80c0'),
+    ('blendvpd/xmm1', '660f3815c8', '000000000000f83f00000000000002c0', '000000000000e0bf0000000000000240', '000000000000e0bf00000000000002c0'),
+    ('pblendvb/xmm1', '660f3810c8', '00017f80ff10fe55aa33cc0ff0817e40', '01ff0180017f02aa55cc33f00f7f80c0', '01ff0180ff7ffeaaaaccccf0f08180c0'),
+)
+
+_SIMD_SAMPLES = (
+    ('660f58c1', 'addpd'),
+    ('0f58c1', 'addps'),
+    ('f20f58c1', 'addsd'),
+    ('f30f58c1', 'addss'),
+    ('660fd0c1', 'addsubpd'),
+    ('f20fd0c1', 'addsubps'),
+    ('660f55c1', 'andnpd'),
+    ('0f55c1', 'andnps'),
+    ('660f54c1', 'andpd'),
+    ('0f54c1', 'andps'),
+    ('660f3a0dc101', 'blendpd'),
+    ('660f3a0cc105', 'blendps'),
+    ('660f3815c1', 'blendvpd'),
+    ('660f3814c1', 'blendvps'),
+    ('660fc2c11b', 'cmppd'),
+    ('0fc2c11b', 'cmpps'),
+    ('f20fc2c11b', 'cmpsd'),
+    ('f30fc2c11b', 'cmpss'),
+    ('660f2fc1', 'comisd'),
+    ('0f2fc1', 'comiss'),
+    ('f30fe6c1', 'cvtdq2pd'),
+    ('0f5bc1', 'cvtdq2ps'),
+    ('f20fe6c1', 'cvtpd2dq'),
+    ('660f5ac1', 'cvtpd2ps'),
+    ('660f5bc1', 'cvtps2dq'),
+    ('0f5ac1', 'cvtps2pd'),
+    ('f20f2dc1', 'cvtsd2si'),
+    ('f20f5ac1', 'cvtsd2ss'),
+    ('f20f2ac1', 'cvtsi2sd'),
+    ('f30f2ac1', 'cvtsi2ss'),
+    ('f30f5ac1', 'cvtss2sd'),
+    ('f30f2dc1', 'cvtss2si'),
+    ('660fe6c1', 'cvttpd2dq'),
+    ('f30f5bc1', 'cvttps2dq'),
+    ('f20f2cc1', 'cvttsd2si'),
+    ('f30f2cc1', 'cvttss2si'),
+    ('660f5ec1', 'divpd'),
+    ('0f5ec1', 'divps'),
+    ('f20f5ec1', 'divsd'),
+    ('f30f5ec1', 'divss'),
+    ('660f3a17c001', 'extractps'),
+    ('660f7cc1', 'haddpd'),
+    ('f20f7cc1', 'haddps'),
+    ('660f7dc1', 'hsubpd'),
+    ('f20f7dc1', 'hsubps'),
+    ('660f3a21c110', 'insertps'),
+    ('f20ff04710', 'lddqu'),
+    ('660f5fc1', 'maxpd'),
+    ('0f5fc1', 'maxps'),
+    ('f20f5fc1', 'maxsd'),
+    ('f30f5fc1', 'maxss'),
+    ('660f5dc1', 'minpd'),
+    ('0f5dc1', 'minps'),
+    ('f20f5dc1', 'minsd'),
+    ('f30f5dc1', 'minss'),
+    ('660f28c1', 'movapd'),
+    ('0f28c1', 'movaps'),
+    ('660f6ec1', 'movd'),
+    ('f20f12c1', 'movddup'),
+    ('660f6fc1', 'movdqa'),
+    ('f30f6fc1', 'movdqu'),
+    ('0f12c1', 'movhlps'),
+    ('660f164710', 'movhpd'),
+    ('0f164710', 'movhps'),
+    ('0f16c1', 'movlhps'),
+    ('660f124710', 'movlpd'),
+    ('0f124710', 'movlps'),
+    ('660f50c0', 'movmskpd'),
+    ('0f50c0', 'movmskps'),
+    ('660fe74740', 'movntdq'),
+    ('660f382a4710', 'movntdqa'),
+    ('660f2b4740', 'movntpd'),
+    ('0f2b4740', 'movntps'),
+    ('f30f7ec1', 'movq'),
+    ('f20f10c1', 'movsd'),
+    ('f30f16c1', 'movshdup'),
+    ('f30f12c1', 'movsldup'),
+    ('f30f10c1', 'movss'),
+    ('660f10c1', 'movupd'),
+    ('0f10c1', 'movups'),
+    ('660f59c1', 'mulpd'),
+    ('0f59c1', 'mulps'),
+    ('f20f59c1', 'mulsd'),
+    ('f30f59c1', 'mulss'),
+    ('660f56c1', 'orpd'),
+    ('0f56c1', 'orps'),
+    ('660f381cc1', 'pabsb'),
+    ('660f381ec1', 'pabsd'),
+    ('660f381dc1', 'pabsw'),
+    ('660f6bc1', 'packssdw'),
+    ('660f63c1', 'packsswb'),
+    ('660f382bc1', 'packusdw'),
+    ('660f67c1', 'packuswb'),
+    ('660ffcc1', 'paddb'),
+    ('660ffec1', 'paddd'),
+    ('660fd4c1', 'paddq'),
+    ('660fecc1', 'paddsb'),
+    ('660fedc1', 'paddsw'),
+    ('660fdcc1', 'paddusb'),
+    ('660fddc1', 'paddusw'),
+    ('660ffdc1', 'paddw'),
+    ('660f3a0fc108', 'palignr'),
+    ('660fdbc1', 'pand'),
+    ('660fdfc1', 'pandn'),
+    ('660fe0c1', 'pavgb'),
+    ('660fe3c1', 'pavgw'),
+    ('660f3810c1', 'pblendvb'),
+    ('660f3a0ec105', 'pblendw'),
+    ('660f74c1', 'pcmpeqb'),
+    ('660f76c1', 'pcmpeqd'),
+    ('660f3829c1', 'pcmpeqq'),
+    ('660f75c1', 'pcmpeqw'),
+    ('660f64c1', 'pcmpgtb'),
+    ('660f66c1', 'pcmpgtd'),
+    ('660f3837c1', 'pcmpgtq'),
+    ('660f65c1', 'pcmpgtw'),
+    ('660f3a14c001', 'pextrb'),
+    ('660f3a16c001', 'pextrd'),
+    ('660f3a15c001', 'pextrw'),
+    ('660f3802c1', 'phaddd'),
+    ('660f3803c1', 'phaddsw'),
+    ('660f3801c1', 'phaddw'),
+    ('660f3806c1', 'phsubd'),
+    ('660f3807c1', 'phsubsw'),
+    ('660f3805c1', 'phsubw'),
+    ('660f3a20c001', 'pinsrb'),
+    ('660f3a22c001', 'pinsrd'),
+    ('660fc4c001', 'pinsrw'),
+    ('660f3804c1', 'pmaddubsw'),
+    ('660ff5c1', 'pmaddwd'),
+    ('660f383cc1', 'pmaxsb'),
+    ('660f383dc1', 'pmaxsd'),
+    ('660feec1', 'pmaxsw'),
+    ('660fdec1', 'pmaxub'),
+    ('660f383fc1', 'pmaxud'),
+    ('660f383ec1', 'pmaxuw'),
+    ('660f3838c1', 'pminsb'),
+    ('660f3839c1', 'pminsd'),
+    ('660feac1', 'pminsw'),
+    ('660fdac1', 'pminub'),
+    ('660f383bc1', 'pminud'),
+    ('660f383ac1', 'pminuw'),
+    ('660fd7c0', 'pmovmskb'),
+    ('660f3821c1', 'pmovsxbd'),
+    ('660f3822c1', 'pmovsxbq'),
+    ('660f3820c1', 'pmovsxbw'),
+    ('660f3825c1', 'pmovsxdq'),
+    ('660f3823c1', 'pmovsxwd'),
+    ('660f3824c1', 'pmovsxwq'),
+    ('660f3831c1', 'pmovzxbd'),
+    ('660f3832c1', 'pmovzxbq'),
+    ('660f3830c1', 'pmovzxbw'),
+    ('660f3835c1', 'pmovzxdq'),
+    ('660f3833c1', 'pmovzxwd'),
+    ('660f3834c1', 'pmovzxwq'),
+    ('660f3828c1', 'pmuldq'),
+    ('660f380bc1', 'pmulhrsw'),
+    ('660fe4c1', 'pmulhuw'),
+    ('660fe5c1', 'pmulhw'),
+    ('660f3840c1', 'pmulld'),
+    ('660fd5c1', 'pmullw'),
+    ('660ff4c1', 'pmuludq'),
+    ('660febc1', 'por'),
+    ('660ff6c1', 'psadbw'),
+    ('660f3800c1', 'pshufb'),
+    ('660f70c11b', 'pshufd'),
+    ('f30f70c11b', 'pshufhw'),
+    ('f20f70c11b', 'pshuflw'),
+    ('660f3808c1', 'psignb'),
+    ('660f380ac1', 'psignd'),
+    ('660f3809c1', 'psignw'),
+    ('660f72f001', 'pslld'),
+    ('660f73f801', 'pslldq'),
+    ('660f73f001', 'psllq'),
+    ('660f71f001', 'psllw'),
+    ('660f72e001', 'psrad'),
+    ('660f71e001', 'psraw'),
+    ('660f72d001', 'psrld'),
+    ('660f73d801', 'psrldq'),
+    ('660f73d001', 'psrlq'),
+    ('660f71d001', 'psrlw'),
+    ('660ff8c1', 'psubb'),
+    ('660ffac1', 'psubd'),
+    ('660ffbc1', 'psubq'),
+    ('660fe8c1', 'psubsb'),
+    ('660fe9c1', 'psubsw'),
+    ('660fd8c1', 'psubusb'),
+    ('660fd9c1', 'psubusw'),
+    ('660ff9c1', 'psubw'),
+    ('660f3817c1', 'ptest'),
+    ('660f68c1', 'punpckhbw'),
+    ('660f6ac1', 'punpckhdq'),
+    ('660f6dc1', 'punpckhqdq'),
+    ('660f69c1', 'punpckhwd'),
+    ('660f60c1', 'punpcklbw'),
+    ('660f62c1', 'punpckldq'),
+    ('660f6cc1', 'punpcklqdq'),
+    ('660f61c1', 'punpcklwd'),
+    ('660fefc1', 'pxor'),
+    ('660f3a09c103', 'roundpd'),
+    ('660f3a08c103', 'roundps'),
+    ('660f3a0bc103', 'roundsd'),
+    ('660f3a0ac103', 'roundss'),
+    ('660fc6c11b', 'shufpd'),
+    ('0fc6c11b', 'shufps'),
+    ('660f51c1', 'sqrtpd'),
+    ('0f51c1', 'sqrtps'),
+    ('f20f51c1', 'sqrtsd'),
+    ('f30f51c1', 'sqrtss'),
+    ('660f5cc1', 'subpd'),
+    ('0f5cc1', 'subps'),
+    ('f20f5cc1', 'subsd'),
+    ('f30f5cc1', 'subss'),
+    ('660f2ec1', 'ucomisd'),
+    ('0f2ec1', 'ucomiss'),
+    ('660f15c1', 'unpckhpd'),
+    ('0f15c1', 'unpckhps'),
+    ('660f14c1', 'unpcklpd'),
+    ('0f14c1', 'unpcklps'),
+    ('660ff2c1', 'pslld'),
+    ('660ff3c1', 'psllq'),
+    ('660ff1c1', 'psllw'),
+    ('660fe2c1', 'psrad'),
+    ('660fe1c1', 'psraw'),
+    ('660fd2c1', 'psrld'),
+    ('660fd3c1', 'psrlq'),
+    ('660fd1c1', 'psrlw'),
+    ('660f57c1', 'xorpd'),
+    ('0f57c1', 'xorps'),
+)
+
+
+def _gflag_seq():
+    """Capture CF, ZF, PF, SF, OF into ecx as bits 0..4 (clobbers eax/ecx only)."""
+    out = ""
+    for op, weight in ((0x92, 1), (0x94, 2), (0x9A, 4), (0x98, 8), (0x90, 16)):
+        out += f"0f{op:02x}c0" + "0fb6c0" + "8d0400" * (weight.bit_length() - 1) + "8d0c01"
+    return out
+
+
+@unittest.skipUnless(HAS_QEMU, "qemu-system-aarch64 not installed")
+class ExecSseExtTests(unittest.TestCase):
+    """SSE3 / SSSE3 / SSE4.1 / popcnt execution against the x86-64 oracle golden data."""
+
+    def test_vec_reg_golden(self):
+        for name, ophex, ak, bk, out in _G_VEC:
+            with self.subTest(op=name):
+                code = (_vec_setup(bytes.fromhex(_G_INPUTS[ak]), bytes.fromhex(_G_INPUTS[bk]))
+                        + _load_vec(0, 0) + _load_vec(1, 16) + ophex + _FOLD_OUT)
+                self.assertEqual(run(asm(code))[0], _fold128(bytes.fromhex(out)))
+
+    def test_vec_mem_golden(self):
+        for name, ophex, ak, bk, out in _G_MEM:
+            with self.subTest(op=name):
+                code = (_vec_setup(bytes.fromhex(_G_INPUTS[ak]), bytes.fromhex(_G_INPUTS[bk]))
+                        + _load_vec(0, 0) + ophex + _FOLD_OUT)
+                self.assertEqual(run(asm(code))[0], _fold128(bytes.fromhex(out)))
+
+    def test_gpr_transfers_golden(self):
+        for name, ophex, ak, exp in _G_GPR:
+            with self.subTest(op=name):
+                code = (_vec_setup(bytes.fromhex(_G_INPUTS[ak]), bytes(16))
+                        + _load_vec(0, 0) + _load_vec(1, 16) + ophex + "89 c7 c3")
+                self.assertEqual(run(asm(code))[0], exp)
+        for name, ophex, ak, exp in _G_GPR64:
+            with self.subTest(op=name):
+                code = (_vec_setup(bytes.fromhex(_G_INPUTS[ak]), bytes(16))
+                        + _load_vec(0, 0) + _load_vec(1, 16) + ophex
+                        + "48 89 47 30" + "8b 4f 30" + "33 4f 34" + "89 cf c3")
+                self.assertEqual(run(asm(code))[0], exp)
+
+    def test_gpr_to_xmm_golden(self):
+        for name, ophex, ak, val, fold in _G_INS:
+            with self.subTest(op=name):
+                a = bytes.fromhex(_G_INPUTS[ak])
+                code = (_vec_setup(a, bytes(16)) + _load_vec(0, 0) + _load_vec(1, 16)
+                        + _qword_store(0x30, val) + "48 8b 47 30" + ophex + _FOLD_OUT)
+                self.assertEqual(run(asm(code))[0], fold)
+
+    def test_popcnt_golden(self):
+        cap = _gflag_seq()
+        for name, ophex, val, fold, flg in _G_POPCNT:
+            with self.subTest(op=name):
+                if val is None:                     # memory source at [rdi+0x10]
+                    code = (_vec_setup(bytes(16), bytes.fromhex(_G_INPUTS["b"])) + "31 c9" + ophex)
+                else:                               # register source loaded from scratch
+                    code = (_vec_setup(bytes(16), bytes(16)) + "31 c9"
+                            + _qword_store(0x30, val) + "48 8b 47 30" + ophex)
+                code += ("48 89 47 30" + cap + "8b 47 30" + "33 47 34" + "31 c8" + "89 c7" + "c3")
+                self.assertEqual(run(asm(code))[0], fold ^ flg)
+
+    def test_flag_ops_golden(self):
+        cap = _gflag_seq()
+        for name, ophex, ak, bk, exp in _G_FLAGS:
+            with self.subTest(op=name):
+                a = bytes(16) if ak == "zero" else bytes.fromhex(_G_INPUTS[ak])
+                b = bytes(16) if bk == "zero" else bytes.fromhex(_G_INPUTS[bk])
+                code = (_vec_setup(a, b) + "31 c9" + _load_vec(0, 0) + _load_vec(1, 16)
+                        + ophex + cap + "89 cf c3")
+                self.assertEqual(run(asm(code))[0], exp)
+
+
+    def test_fp_cmp_predicates_lane_wise(self):
+        # all eight cmpps/cmppd/cmpss/cmpsd predicates, lane by lane, numeric and NaN mixes
+        for name, ophex, ak, bk, lanes in _G_CMP:
+            a = bytes.fromhex(_G_INPUTS[ak])
+            b = bytes.fromhex(_G_INPUTS[bk])
+            for lane, exp in enumerate(lanes):
+                with self.subTest(op=name, lane=lane):
+                    code = (_vec_setup(a, b) + _load_vec(0, 0) + _load_vec(1, 16) + ophex
+                            + f"66 0f 3a 16 c0 {lane:02x}" + "89 c7 c3")  # pextrd eax,xmm0,lane
+                    self.assertEqual(run(asm(code))[0], exp)
+
+    def test_lane_wise_results(self):
+        # checks every 32-bit lane, so results with identical lanes (e.g. all-indefinite
+        # sqrtsd) cannot hide behind an XOR fold
+        for name, ophex, ak, bk, lanes in _G_LANE:
+            a = bytes.fromhex(_G_INPUTS[ak])
+            b = bytes.fromhex(_G_INPUTS[bk])
+            for lane, exp in enumerate(lanes):
+                with self.subTest(op=name, lane=lane):
+                    code = (_vec_setup(a, b) + _load_vec(0, 0) + _load_vec(1, 16) + ophex
+                            + f"66 0f 3a 16 c0 {lane:02x}" + "89 c7 c3")
+                    self.assertEqual(run(asm(code))[0], exp)
+
+    def test_blend_mask_comes_from_xmm0(self):
+        # dst is xmm1, the implicit mask and source are xmm0: lane = mask MSB ? xmm0 : xmm1
+        for name, ophex, ah, bh, out in _G_BLEND:
+            with self.subTest(op=name):
+                a = bytes.fromhex(ah)
+                b = bytes.fromhex(bh)
+                code = (_vec_setup(a, b) + _load_vec(0, 0) + _load_vec(1, 16) + ophex
+                        + _store_vec(1, 0x20) + _FOLD_MEM)
+                self.assertEqual(run(asm(code))[0], _fold128(bytes.fromhex(out)))
+
+
 class SseTranslateTests(unittest.TestCase):
     """Every supported legacy SSE form must translate without an unhandled-insn stub."""
 
@@ -856,13 +1594,37 @@ class SseTranslateTests(unittest.TestCase):
                 self.one(hx)
 
     def test_unsupported_sse_stays_unhandled(self):
-        # punpcklbw and no-prefix MMX movd/movq are outside the subset: generic hazards, no crash
-        for hx in ("66 0f 60 c1", "0f 6e c0", "0f 7e c0"):
+        # dpps, mpsadbw, phminposuw, pcmpestri, pcmpistrm, crc32 and no-prefix MMX
+        # movd/movq are outside the subset: generic hazards, no crash
+        for hx in ("66 0f 3a 40 c1 04", "66 0f 3a 42 c1 05", "66 0f 38 41 c1",
+                   "66 0f 3a 61 c1 00", "66 0f 3a 63 c1 00", "f2 0f 38 f1 c1",
+                   "0f 6e c0", "0f 7e c0"):
             with self.subTest(hx=hx):
                 tr = x.translate_function(asm(hx), GUEST_VA)
                 self.assertEqual(tr.stats["insns"], 0)
                 self.assertEqual(len(tr.stats["unhandled"]), 1)
                 self.assertIn("simd", tr.stats["unhandled"][0])
+
+    def test_every_simd_mnemonic_decodes_and_translates(self):
+        # one encoding for each of the 221 SIMD mnemonics in SIMD_LEGACY_MNEMONICS
+        seen = set()
+        for hx, mn in _SIMD_SAMPLES:
+            with self.subTest(mn=mn, hx=hx):
+                raw = asm(hx)
+                ins = x.decode_one(raw, 0, len(raw), 0x1000)
+                self.assertEqual((ins.mnem, ins.kind), (mn, "simd"), hx)
+                self.assertEqual(ins.size, len(raw), hx)
+                self.one(hx)
+                seen.add(mn)
+        self.assertEqual(seen, set(x.SIMD_LEGACY_MNEMONICS))
+        self.assertEqual(len(seen), 221)
+
+    def test_popcnt_translates(self):
+        for hx in ("f3 0f b8 c0", "f3 48 0f b8 c1", "f3 0f b8 47 10", "f3 4c 0f b8 47 10"):
+            with self.subTest(hx=hx):
+                ins = x.decode_one(asm(hx), 0, len(asm(hx)), 0x1000)
+                self.assertEqual((ins.mnem, ins.kind), ("popcnt", "alu"), hx)
+                self.one(hx)
 
 
 class CliTests(unittest.TestCase):
@@ -908,7 +1670,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("--out", err.getvalue())
 
     def test_emit_kernel_unhandled_is_exit_1(self):
-        code = asm("66 0f 60 c1 c3")                # punpcklbw (outside the subset); ret
+        code = asm("66 0f 3a 40 c1 04 c3")          # dpps (outside the subset); ret
         with tempfile.TemporaryDirectory() as d:
             src = self._write(d, "f.bin", code)
             dst = os.path.join(d, "kernel.bin")

@@ -151,11 +151,11 @@
             <span class="badge"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg> Hand-built fixtures</span>
           </div>
           <div class="stats" id="stats" aria-label="Project numbers">
-            <div class="stat"><span class="stat-num" data-count="81">81</span><span class="stat-label">SSE/SSE2 mnemonics on NEON</span></div>
-            <div class="stat"><span class="stat-num" data-count="69">69</span><span class="stat-label">tests in the suite</span></div>
+            <div class="stat"><span class="stat-num" data-count="222">222</span><span class="stat-label">legacy SIMD + popcnt mnemonics on NEON</span></div>
+            <div class="stat"><span class="stat-num" data-count="81">81</span><span class="stat-label">tests in the suite</span></div>
             <div class="stat"><span class="stat-num" data-count="16">16</span><span class="stat-label">XMM registers mapped</span></div>
             <div class="stat"><span class="stat-num" data-count="0">0</span><span class="stat-label">game bytes shipped</span></div>
-            <p class="stats-note">81 legacy SSE/SSE2 forms are implemented. The suite has 62 recompiler + 7 census tests with hand-built fixtures; the 44 exec tests need QEMU and skip cleanly without it. No game code is used.</p>
+            <p class="stats-note">222 legacy mnemonics (221 SIMD forms from SSE through SSE4.1, plus <code>popcnt</code>) are implemented. The suite has 74 recompiler + 7 census tests with hand-built fixtures; the 53 exec tests need QEMU and skip cleanly without it. No game code is used.</p>
           </div>
         </div>
 
@@ -195,7 +195,7 @@
               <span class="hud-pill">x86-64</span>
               <svg class="icon hud-arrow" aria-hidden="true"><use href="#i-arrow"/></svg>
               <span class="hud-pill hud-pill--hot">arm64</span>
-              <span class="hud-note">81 mnemonics · 0 game bytes</span>
+              <span class="hud-note">222 mnemonics · 0 game bytes</span>
             </div>
             <span class="scene-chip chip-a">pxor xmm0, xmm0</span>
             <span class="scene-chip chip-b">R=12345678</span>
@@ -243,9 +243,9 @@
           </article>
           <article class="feature-card reveal">
             <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg></div>
-            <h3>SSE/SSE2 on NEON</h3>
-            <p>81 legacy vector mnemonics, from <code>paddd</code> to <code>sqrtpd</code> and <code>pshufd</code>, with guest XMM0–15 mapped to host V16–V31.</p>
-            <div class="feature-tags"><span>81 mnemonics</span><span>xmm → v16–31</span></div>
+            <h3>Legacy SIMD on NEON</h3>
+            <p>221 legacy SIMD mnemonics from SSE through SSE4.1 plus <code>popcnt</code>, from <code>paddd</code> to <code>blendvpd</code> and <code>pcmpgtq</code>, with guest XMM0–15 mapped to host V16–V31.</p>
+            <div class="feature-tags"><span>221 SIMD + popcnt</span><span>xmm → v16–31</span></div>
           </article>
           <article class="feature-card reveal">
             <div class="feature-icon"><svg class="icon" aria-hidden="true"><use href="#i-chip"/></svg></div>
@@ -308,7 +308,7 @@
             <article class="stage-panel" id="panel-decode" role="tabpanel" aria-labelledby="tab-decode" data-stage="decode">
               <div>
                 <h3>Decode: x86-64 in</h3>
-                <p>A length-and-operand decoder with no third-party dependency. It reads prefixes and REX, ModRM/SIB, RIP-relative and moffs addressing, high-byte registers, immediates, groups, and the legacy SSE/SSE2 subset.</p>
+                <p>A length-and-operand decoder with no third-party dependency. It reads prefixes and REX, ModRM/SIB, RIP-relative and moffs addressing, high-byte registers, immediates, groups, and the legacy SSE/SSE2/SSE3/SSSE3/SSE4.1 subset plus popcnt.</p>
                 <ul class="stage-points">
                   <li>Handles every integer form the test fixtures exercise, from <code>adc</code> chains to <code>rep movsb</code>.</li>
                   <li>SSE forms become typed operands; unknown SIMD stays a generic hazard.</li>
@@ -470,12 +470,12 @@ wrote kernel.bin: 432 bytes, 4 translated, 0 unhandled
             <div class="road-head"><span class="road-dot" aria-hidden="true"></span><span class="road-label">Ships now</span></div>
             <h3>Working on the bench</h3>
             <ul class="road-list">
-              <li><strong>x86-64 decoder</strong>Prefixes, REX, ModRM/SIB, groups, immediates and the legacy SSE/SSE2 subset.</li>
+              <li><strong>x86-64 decoder</strong>Prefixes, REX, ModRM/SIB, groups, immediates and the legacy SSE–SSE4.1 subset plus popcnt.</li>
               <li><strong>arm64 emitter</strong>Integer, bitfield, memory, branch and system encoders with no assembler dependency.</li>
               <li><strong>Function translator</strong>Lazy flag analysis, canonical EFLAGS fallback and a dispatch table.</li>
-              <li><strong>SSE/SSE2 on NEON</strong>81 mnemonics for moves, bitwise, packed integer, shifts, float and pshufd.</li>
+              <li><strong>Legacy SIMD on NEON</strong>221 SIMD mnemonics (SSE to SSE4.1) plus popcnt: moves, bitwise, packed integer, multiply, shifts, float, compare, convert, shuffle and blend.</li>
               <li><strong>CLI and census</strong><code>--disasm</code>, <code>--emit-kernel</code>, <code>--run</code>, plus a <code>.pdata</code> coverage walk.</li>
-              <li><strong>Test suite</strong>62 recompiler + 7 census tests with hand-built byte fixtures; 44 need QEMU.</li>
+              <li><strong>Test suite</strong>74 recompiler + 7 census tests with hand-built byte fixtures; 53 need QEMU.</li>
             </ul>
           </article>
           <article class="road-col road-next reveal">
@@ -483,7 +483,7 @@ wrote kernel.bin: 432 bytes, 4 translated, 0 unhandled
             <h3>Next on the grid</h3>
             <ul class="road-list">
               <li><strong>Census on a real image</strong>Instruction histogram, coverage and hazard list from a genuine PE.</li>
-              <li><strong>SIMD beyond the subset</strong>Unpack, shuffle, convert, integer multiply, SSSE3/SSE4, then VEX/AVX.</li>
+              <li><strong>SIMD beyond the subset</strong>VEX/AVX, crc32, pcmpestr*, dpps/dppd, mpsadbw, phminposuw, then x87.</li>
               <li><strong>std and RCL/RCR</strong>Remaining integer gaps, one rule at a time.</li>
               <li><strong>SEH and unwind</strong>Translate <code>.xdata</code> prologue work so C++ exceptions can unwind.</li>
               <li><strong>arm64 userland runner</strong>A JIT-free Mach-O runner to replace the QEMU harness on Apple silicon.</li>
@@ -567,7 +567,7 @@ python -I tests/test_x64_recomp.py</code></pre>
           </div>
           <div class="faq-item" id="faq-4">
             <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a4" id="faq-q4">What actually works today?<span class="faq-plus" aria-hidden="true"></span></button></h3>
-            <div class="faq-a" id="faq-a4" role="region" aria-labelledby="faq-q4" hidden><p>The decoder, the arm64 and NEON emitter, the integer and legacy SSE/SSE2 translator, the dispatch runtime, the QEMU test harness, the CLI and the census tool. The suite holds 62 recompiler tests and 7 census tests, all with hand-built fixtures; 44 recompiler exec tests need QEMU and skip cleanly without it. Unsupported instructions are reported as unhandled, never guessed.</p></div>
+            <div class="faq-a" id="faq-a4" role="region" aria-labelledby="faq-q4" hidden><p>The decoder, the arm64 and NEON emitter, the integer and legacy SIMD translator, the dispatch runtime, the QEMU test harness, the CLI and the census tool. The suite holds 74 recompiler tests and 7 census tests, all with hand-built fixtures; 53 recompiler exec tests need QEMU and skip cleanly without it. Unsupported instructions are reported as unhandled, never guessed.</p></div>
           </div>
           <div class="faq-item" id="faq-5">
             <h3><button class="faq-q" type="button" aria-expanded="false" aria-controls="faq-a5" id="faq-q5">How can I help?<span class="faq-plus" aria-hidden="true"></span></button></h3>

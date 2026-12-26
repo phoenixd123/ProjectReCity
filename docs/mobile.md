@@ -26,14 +26,14 @@ of the x86-64 → arm64 groundwork.
 
 | Piece | Where | State |
 |---|---|---|
-| x86-64 decoder | `tools/x64_recomp.py` `disasm`/`decode_one` | prefixes/REX, ModRM+SIB, RIP-relative and moffs addressing, hi8 regs (`ah`/`ch`/`dh`/`bh`), `Iv`/`Iz`/`J` immediates incl. imm64, groups 1–5/8/15/1A/11, legacy SSE/SSE2 subset (below), VEX/EVEX stubs |
+| x86-64 decoder | `tools/x64_recomp.py` `disasm`/`decode_one` | prefixes/REX, ModRM+SIB, RIP-relative and moffs addressing, hi8 regs (`ah`/`ch`/`dh`/`bh`), `Iv`/`Iz`/`J` immediates incl. imm64, groups 1–5/8/15/1A/11, legacy SSE/SSE2/SSE3/SSSE3/SSE4.1 subset and `popcnt` (below), VEX/EVEX stubs |
 | arm64 assembler | `tools/x64_recomp.py` `Asm` | integer/logical/bitfield/shift/multiply/load-store/branch/system encoders, label fixups, `li()` with `pad4` for self-referential constant materialization; NEON encoders for vector/scalar FP arithmetic, logic, packed integer, shifts, lane insert/extract, `ext` and `tbl` |
 | Translator | `tools/x64_recomp.py` `FunctionTranslator` | linear-sweep over decoded insns; lazy flag analysis picks arm-NZCV when one producer covers a consumer, else materializes canonical x86 EFLAGS in the ctx block; unsupported insns (including SIMD outside the SSE subset) emit `brk` and land in `stats["unhandled"]` |
 | Dispatch runtime | `tools/x64_recomp.py` `emit_rt` | `rt_dispatch` (guest pc → host pc through a generated table), `rt_mkflags` (NZCV+operands → canonical x86 EFLAGS; preserves NZCV), `rt_print` (semihosting result output) |
 | Verification | `tools/x64_recomp.py` `build_test_kernel`/`run_kernel` | flat kernel image → `qemu-system-aarch64 -M virt -cpu cortex-a53 -kernel -semihosting`; guest `ret` off the sentinel stack exits and prints `R=xxxxxxxx` (guest edi) |
 | CLI | `tools/x64_recomp.py` `main` | raw x86-64 function file → `--disasm FILE` (decode listing), `--emit-kernel FILE --out OUT` (flat aarch64 kernel image; exit 1 if any insn is unhandled), `--run FILE` (translate and execute under qemu, prints `R=<guest edi>`); `--base VA` overrides the guest base |
 | PE census | `tools/recomp_census.py` | walks every `.pdata` function, decodes + translates it, reports coverage %, hazard mnemonics, indirect control flow, unwind-info flags |
-| Tests | `tests/test_x64_recomp.py`, `tests/test_recomp_census.py` | hand-built byte fixtures only; includes SSE decode/translate/exec fixtures; exec tests skip when qemu is absent |
+| Tests | `tests/test_x64_recomp.py`, `tests/test_recomp_census.py` | hand-built byte fixtures only; includes SIMD decode/translate/exec fixtures whose expected values come from a native x86-64 CPU; exec tests skip when qemu is absent |
 
 ### Translator contract (as implemented)
 
@@ -53,25 +53,48 @@ of the x86-64 → arm64 groundwork.
   and register-to-register `movss`/`movsd` write only the low lane, preserving bits 127:32|64;
   memory-source `movss`/`movsd` loads and `movq xmm,xmm` zero the upper bits as on x86.
 
-### Legacy SSE/SSE2 subset (implemented)
+### Legacy SIMD subset: SSE, SSE2, SSE3, SSSE3, SSE4.1, plus `popcnt` (implemented)
 
-No VEX/EVEX. Every listed `VW` form accepts an xmm or an unaligned m128 source.
+221 legacy SIMD mnemonics plus `popcnt` (`F3 0F B8 /r`); no VEX/EVEX. Most forms accept an xmm
+or a memory source of the width the instruction reads (m8/m16/m32/m64/m128); `movhlps`, `movlhps`
+and the three mask moves (`movmskps/movmskpd/pmovmskb`) are register-only.
 
 - Moves: `movups/movupd/movaps/movapd/movdqa/movdqu` loads and stores; `movss/movsd`
   (xmm↔xmm, xmm←m32/m64, m32/m64←xmm); `movd/movq` between xmm and r/m32/64;
-  `movq xmm,xmm` and `movq xmm,m64`.
+  `movq xmm,xmm` and `movq xmm,m64`; `movlps/movhps/movlpd/movhpd` loads and stores;
+  `movhlps`, `movlhps`; `movddup`, `movsldup`, `movshdup`; `lddqu`; non-temporal
+  `movntps/movntpd/movntdq` stores and `movntdqa` load; `movmskps/movmskpd/pmovmskb`.
 - Bitwise: `andps/andpd/pand`, `andnps/andnpd/pandn`, `orps/orpd/por`, `xorps/xorpd/pxor`.
 - Packed integer: `paddb/w/d/q`, `psubb/w/d/q`; saturating `paddsb/w`, `paddusb/w`,
   `psubsb/w`, `psubusb/w`; `pminub/pmaxub/pminsw/pmaxsw`; `pavgb/pavgw`; compares
-  `pcmpeqb/w/d`, `pcmpgtb/w/d`.
-- Shifts (immediate count): `psllw/d/q`, `psrlw/d/q`, `psraw/d`, `pslldq/psrldq`;
-  counts ≥ the lane width produce zero (or sign fill for `psrad`/`psraw`).
+  `pcmpeqb/w/d`, `pcmpgtb/w/d`; SSE4.1 `pminuw/pmaxuw/pminud/pmaxud/pminsb/pminsd/pmaxsb/`
+  `pmaxsd`, `pcmpeqq/pcmpgtq`; SSSE3 `phaddw/d/sw`, `phsubw/d/sw`, `psignb/w/d`, `pabsb/w/d`,
+  `pmaddubsw`, `pmulhrsw`; `pmaddwd`, `psadbw`, `pmullw/pmulhw/pmulhuw`, `pmuludq`, `pmulld`,
+  `pmuldq`; unpack `punpcklbw/lwd/ldq/lqdq/hbw/hwd/hdq/hqdq`, `unpcklps/unpckhps/unpcklpd/`
+  `unpckhpd`; pack `packsswb/packssdw/packuswb/packusdw`.
+- Shifts: immediate-count `psllw/d/q`, `psrlw/d/q`, `psraw/d`, `pslldq/psrldq`, and the
+  variable-count forms `psll*`/`psrl*`/`psra*` (xmm or m128 count, clamped to the lane width).
+  Counts ≥ the lane width produce zero (or sign fill for `psrad`/`psraw`).
 - Float: `addps/pd/ss/sd`, `subps/pd/ss/sd`, `mulps/pd/ss/sd`, `divps/pd/ss/sd`,
-  `sqrtps/pd/ss/sd`.
-- Shuffle: `pshufd` with register or memory source and imm8.
+  `sqrtps/pd/ss/sd`, `minps/pd/ss/sd`, `maxps/pd/ss/sd`; SSE3 `addsubps/pd`, `haddps/pd`,
+  `hsubps/pd`; SSE4.1 `roundps/pd/ss/sd`.
+- Compares: `cmpps/pd/ss/sd` with the eight legacy predicates; `comiss/ucomiss/comisd/`
+  `ucomisd` (write ZF/PF/CF to the ctx EFLAGS word, SF=OF=0; NaN sets ZF=PF=CF=1); `ptest`
+  (ZF and CF in the ctx word).
+- Conversions: `cvtps2pd`, `cvtpd2ps`, `cvtdq2pd`, `cvtdq2ps`, `cvtps2dq`, `cvttps2dq`,
+  `cvtpd2dq`, `cvttpd2dq`, `cvtss2sd`, `cvtsd2ss`; `cvtsi2ss/sd` (32/64-bit source);
+  `cvtss2si/sd2si` and `cvttss2si/sd2si` (32/64-bit destination, x86 indefinite
+  `0x80000000`/`0x8000000000000000` for NaN or out-of-range).
+- Shuffle, blend, narrow/widen: `shufps/shufpd`, `pshufd`, `pshufb`, `pshuflw/pshufhw`,
+  `palignr`, `insertps`, `extractps`; `blendps/blendpd/pblendw`, `blendvps/blendvpd/pblendvb`
+  (mask from `xmm0` as on x86); `pextrb/w/d` and `pinsrb/w/d` (REX.W forms act as
+  `pextrq`/`pinsrq`); `pmovsxbw/bd/bq/wd/wq/dq`, `pmovzxbw/bd/bq/wd/wq/dq`.
+- `popcnt r32/r64, r/m32/r/m64`: sets ZF from the result, clears the other arithmetic flags,
+  and zero-extends a 32-bit destination.
 
 Details: `0F 71/72/73` ignore REX.R for the group opcode extension as x86 does (REX.B still
-selects `xmm8`–`xmm15`). The no-prefix MMX forms of `movd`/`movq` (`0F 6E`/`0F 7E`) stay a
+selects `xmm8`–`xmm15`). `pshuflw`/`pshufhw` take the untouched half from the source register,
+not from the destination. The no-prefix MMX forms of `movd`/`movq` (`0F 6E`/`0F 7E`) stay a
 generic `simd` hazard. A raw function file for the CLI is just the x86-64 bytes of one
 function ending in `ret`; nothing in the repository contains game code.
 
@@ -81,20 +104,25 @@ function ending in `ret`; nothing in the repository contains game code.
   unsigned branches, `setcc`/`cmov`, `adc`/`sbb` carry chains, shifts with CF, `movsx`, high-byte
   regs, `call`/`ret`/`leave`/`pushf`/`popf`, `rep movsb`, `repne scasb`, moffs/LEA memory
   addressing, and indirect jumps through the pc table — all hand-assembled, no game bytes.
-- Hand-written SSE fixtures also run end-to-end under qemu: the moves, bitwise ops, packed integer
-  arithmetic/compares, immediate shifts, `pshufd`, packed/scalar float arithmetic, upper-lane
-  preservation and partial stores listed above — all hand-assembled, no game bytes.
-- Known SSE limits: no MXCSR model (rounding mode, flush-to-zero/denormals, exception masks); FP
-  arithmetic assumes the arm FPCR round-to-nearest-even default. x86's indefinite NaN
-  (`0xFFC00000`/`0xFFF8000000000000`, e.g. from `sqrtps` of a negative lane) and NaN payload/sign
-  selection are not reproduced, so NaN results can differ in sign or payload. Alignment checks are
-  not modeled: `movaps`/`movdqa` accept unaligned addresses instead of raising #GP. XMM state
-  across calls to external C/runtime helpers is not wired yet.
+- Hand-written SIMD fixtures also run end-to-end under qemu: register and memory forms across the
+  families listed above, GPR/SIMD moves, scalar conversions (32/64-bit, NaN and out-of-range),
+  variable shifts with small and clamped counts, `comiss/ucomiss/comisd/ucomisd` and `ptest` flag
+  words, `popcnt` (32/64-bit and memory), upper-lane preservation and partial stores — all
+  hand-assembled, expected values from a native x86-64 CPU, no game bytes.
+- Known SIMD limits: no MXCSR model (flush-to-zero/denormals, exception masks, default rounding);
+  FP arithmetic assumes the arm FPCR round-to-nearest-even default, and `round*` honours the imm8
+  rounding selector only. `sqrt*` returns the x86 negative QNaN indefinite
+  (`0xFFC00000`/`0xFFF8000000000000`) for negative operands, and `comiss`-style compares follow the
+  x86 unordered flags, but other invalid operations (for example `0/0` in `divps`) and NaN
+  payload/sign selection are not reproduced, so those NaN results can differ in sign or payload.
+  Alignment checks are not modeled: `movaps`/`movdqa`/`movntdqa` accept unaligned addresses
+  instead of raising #GP. XMM state across calls to external C/runtime helpers is not wired yet.
 - Not covered yet (each is an `unhandled` entry at translate time, not silent wrongness): SIMD/SSE
-  outside the subset above (VEX/AVX, conversions, unpack/shuffle, integer multiply, SSE3/SSSE3/SSE4,
-  MMX), x87, `rcl`/`rcr`, `std` (DF=1), system/privileged insns, `int`/`syscall`, far transfers.
-  Real binaries are x87/SIMD-heavy, so coverage on the engine image will be far below the fixture
-  suite until those land — `recomp_census.py` is the tool that will measure it.
+  outside the subset above — VEX/AVX, `crc32`, `pcmpestri/pcmpestrm/pcmpistri/pcmpistrm`,
+  `dpps/dppd`, `mpsadbw`, `phminposuw`, MMX — plus x87, `rcl`/`rcr`, `std` (DF=1),
+  system/privileged insns, `int`/`syscall`, far transfers. Real binaries are x87/SIMD-heavy, so
+  coverage on the engine image will be far below the fixture suite until those land —
+  `recomp_census.py` is the tool that will measure it.
 - The engine image itself is still not in the repository (the exe obtained so far is a packaging
   probe — `docs/boot.md`), so nothing here has run against real code. First real milestone is the
   census over a genuine PE, then a same-behaviour run of a real function under qemu against a
@@ -103,8 +131,8 @@ function ending in `ret`; nothing in the repository contains game code.
 ## Next steps
 
 1. `recomp_census.py` on the real image: instruction histogram, coverage %, hazard list.
-2. Broaden SIMD beyond the legacy SSE/SSE2 subset: unpack/shuffle/convert/multiply, SSSE3/SSE4,
-   then VEX/AVX; also `std`/RCL-RCR.
+2. Broaden SIMD further: VEX/AVX, the remaining AES/PCLMUL/string/CRC instructions, then x87;
+   also `std`/RCL-RCR.
 3. SEH story: translate `.xdata` prologue ops or run translated code inside a frame the host
    unwinder can walk — needed before C++ `throw` works.
 4. arm64 userland runner (Mach-O + `mmap` JIT-free) to replace the qemu harness on Apple silicon.

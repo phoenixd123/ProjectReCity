@@ -2,6 +2,31 @@
 
 What Project ReCity has changed, newest first. The state of every subsystem is in [ROADMAP.md](ROADMAP.md).
 
+## 2026-12-26 — arm64 recompiler: SSE3 / SSSE3 / SSE4.1 and popcnt
+
+- `tools/x64_recomp.py` now decodes and translates 221 legacy SIMD mnemonics (SSE, SSE2, SSE3, SSSE3,
+  SSE4.1) plus `popcnt`, up from 81. New families: float min/max and the eight-predicate compares,
+  `comiss/ucomiss/comisd/ucomisd` and `ptest` flag writers, integer multiply/madd/sad, pack/unpack,
+  shuffle and blend (`pshufb`, `palignr`, `pshuflw/hw`, `blend*`, `blendv*`, `pblend*`, `insertps`,
+  `extractps`, `pinsr*`, `pextr*`, `pmovsx*`, `pmovzx*`), variable-count shifts, half-lane moves
+  (`movhlps/movlhps`, `movddup/movsldup/movshdup`), mask moves (`movmskps/movmskpd/pmovmskb`),
+  non-temporal and `lddqu` moves, all `cvt*` incl. scalar `cvtss2si/cvtsd2si` 32/64-bit, SSE3
+  `addsub/hadd/hsub`, SSSE3 `phadd/phsub/psign/pabs`, SSE4.1 `round*`, `pmulld/pmuldq`, `packusdw`,
+  `pcmpeqq/pcmpgtq` and mixed-width min/max.
+- Semantics fixes found against a native x86-64 CPU: `pshuflw/pshufhw` take the untouched half from
+  the source, NaN inputs to the four scalar compares set ZF/PF/CF together, `cmpps/cmppd/cmpss/cmpsd`
+  predicates ORD and UNORD test both operands for NaN, negative `sqrt*` operands return the x86
+  negative QNaN indefinite, REX.W `pextrd/pinsrd` act as `pextrq/pinsrq`, variable right shifts use
+  the negated count, and `cvtps2pd` widens single to double.
+- Still unhandled (generic hazard, `brk`): `crc32`, `pcmpestr*`/`pcmpistr*`, `dpps/dppd`, `mpsadbw`,
+  `phminposuw`, VEX/AVX, MMX. Limits: no MXCSR model; NaN sign/payload of non-sqrt invalid operations
+  can differ; no alignment faults.
+- Tests: `tests/test_x64_recomp.py` grows from 62 to 74 tests: one encoding for each of the 221 SIMD
+  mnemonics is decoded and translated, plus `popcnt`; `ExecSseExtTests` checks 426 golden results
+  (register and memory forms, GPR transfers, scalar conversions, variable shifts, flag words,
+  popcnt 32/64/memory, lane-wise results, and all eight compare predicates lane by lane with NaN
+  mixes) taken from a native x86-64 CPU. `docs/mobile.md` and `docs/index.html` are updated.
+
 ## 2026-12-25 — site: the Vice Recomp landing page
 
 - `docs/index.html` is a self-contained GitHub Pages landing page for the arm64 recompiler, named **Vice Recomp**:

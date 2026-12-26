@@ -83,7 +83,7 @@ SUB_KIND = {"sub", "cmp", "sbb", "dec", "neg", "cmps", "scas"}
 # (explicit materialization for shifts/multiplies, register load for popf/sahf)
 ADD_KIND = {"add", "adc", "inc", "shl", "sal", "shr", "sar", "rol", "ror",
             "popf", "sahf", "mul", "imul", "clc", "stc", "cmc"}
-LOGIC_KIND = {"and", "or", "xor", "test"}
+LOGIC_KIND = {"and", "or", "xor", "test", "popcnt"}
 
 _ALU = ("add", "or", "adc", "sbb", "and", "sub", "xor", "cmp")
 _GROUP1 = _ALU
@@ -239,6 +239,57 @@ _SSE_FORMS = {
     (0xDA, "66"): ("pminub", "VW"), (0xDE, "66"): ("pmaxub", "VW"),
     (0xEA, "66"): ("pminsw", "VW"), (0xEE, "66"): ("pmaxsw", "VW"),
     (0xE0, "66"): ("pavgb", "VW"), (0xE3, "66"): ("pavgw", "VW"),
+    # SSE/SSE2/SSE3 extras in the 0F map
+    (0x14, ""): ("unpcklps", "VW"), (0x14, "66"): ("unpcklpd", "VW"),
+    (0x15, ""): ("unpckhps", "VW"), (0x15, "66"): ("unpckhpd", "VW"),
+    (0x12, ""): ("movlps", "VM64"), (0x12, "66"): ("movlpd", "VM64"),
+    (0x12, "f2"): ("movddup", "VW64"), (0x12, "f3"): ("movsldup", "VW"),
+    (0x16, ""): ("movhps", "VM64"), (0x16, "66"): ("movhpd", "VM64"),
+    (0x16, "f3"): ("movshdup", "VW"),
+    (0x13, ""): ("movlps", "M64V"), (0x13, "66"): ("movlpd", "M64V"),
+    (0x17, ""): ("movhps", "M64V"), (0x17, "66"): ("movhpd", "M64V"),
+    (0x50, ""): ("movmskps", "GMV"), (0x50, "66"): ("movmskpd", "GMV"),
+    (0xD7, "66"): ("pmovmskb", "GMV"),
+    (0x2B, ""): ("movntps", "WV"), (0x2B, "66"): ("movntpd", "WV"),
+    (0xE7, "66"): ("movntdq", "WV"), (0xF0, "f2"): ("lddqu", "VW"),
+    (0x2E, ""): ("ucomiss", "SS"), (0x2E, "66"): ("ucomisd", "SD"),
+    (0x2F, ""): ("comiss", "SS"), (0x2F, "66"): ("comisd", "SD"),
+    (0xC2, ""): ("cmpps", "VWI"), (0xC2, "66"): ("cmppd", "VWI"),
+    (0xC2, "f3"): ("cmpss", "SSI"), (0xC2, "f2"): ("cmpsd", "SDI"),
+    (0xC6, ""): ("shufps", "VWI"), (0xC6, "66"): ("shufpd", "VWI"),
+    (0x70, "f2"): ("pshuflw", "VWI"), (0x70, "f3"): ("pshufhw", "VWI"),
+    (0xC4, "66"): ("pinsrw", "VEI"), (0xC5, "66"): ("pextrw", "GMI"),
+    (0x5A, ""): ("cvtps2pd", "VW64"), (0x5A, "66"): ("cvtpd2ps", "VW"),
+    (0x5A, "f3"): ("cvtss2sd", "SS"), (0x5A, "f2"): ("cvtsd2ss", "SD"),
+    (0x5B, ""): ("cvtdq2ps", "VW"), (0x5B, "66"): ("cvtps2dq", "VW"),
+    (0x5B, "f3"): ("cvttps2dq", "VW"),
+    (0xE6, "f3"): ("cvtdq2pd", "VW64"), (0xE6, "f2"): ("cvtpd2dq", "VW"),
+    (0xE6, "66"): ("cvttpd2dq", "VW"),
+    (0x2A, "f3"): ("cvtsi2ss", "VI"), (0x2A, "f2"): ("cvtsi2sd", "VI"),
+    (0x2C, "f3"): ("cvttss2si", "TS"), (0x2C, "f2"): ("cvttsd2si", "TD"),
+    (0x2D, "f3"): ("cvtss2si", "TS"), (0x2D, "f2"): ("cvtsd2si", "TD"),
+    (0x5D, ""): ("minps", "VW"), (0x5D, "66"): ("minpd", "VW"),
+    (0x5D, "f3"): ("minss", "SS"), (0x5D, "f2"): ("minsd", "SD"),
+    (0x5F, ""): ("maxps", "VW"), (0x5F, "66"): ("maxpd", "VW"),
+    (0x5F, "f3"): ("maxss", "SS"), (0x5F, "f2"): ("maxsd", "SD"),
+    (0xD0, "66"): ("addsubpd", "VW"), (0xD0, "f2"): ("addsubps", "VW"),
+    (0x7C, "66"): ("haddpd", "VW"), (0x7C, "f2"): ("haddps", "VW"),
+    (0x7D, "66"): ("hsubpd", "VW"), (0x7D, "f2"): ("hsubps", "VW"),
+    # SSE2 unpack/pack/multiply ops
+    (0x60, "66"): ("punpcklbw", "VW"), (0x61, "66"): ("punpcklwd", "VW"),
+    (0x62, "66"): ("punpckldq", "VW"), (0x68, "66"): ("punpckhbw", "VW"),
+    (0x69, "66"): ("punpckhwd", "VW"), (0x6A, "66"): ("punpckhdq", "VW"),
+    (0x6C, "66"): ("punpcklqdq", "VW"), (0x6D, "66"): ("punpckhqdq", "VW"),
+    (0x63, "66"): ("packsswb", "VW"), (0x67, "66"): ("packuswb", "VW"),
+    (0x6B, "66"): ("packssdw", "VW"), (0xD5, "66"): ("pmullw", "VW"),
+    (0xE4, "66"): ("pmulhuw", "VW"), (0xE5, "66"): ("pmulhw", "VW"),
+    (0xF4, "66"): ("pmuludq", "VW"), (0xF5, "66"): ("pmaddwd", "VW"),
+    (0xF6, "66"): ("psadbw", "VW"),
+    # variable-count shifts
+    (0xD1, "66"): ("psrlw", "VW"), (0xD2, "66"): ("psrld", "VW"),
+    (0xD3, "66"): ("psrlq", "VW"), (0xE1, "66"): ("psraw", "VW"),
+    (0xE2, "66"): ("psrad", "VW"), (0xF1, "66"): ("psllw", "VW"),
+    (0xF2, "66"): ("pslld", "VW"), (0xF3, "66"): ("psllq", "VW"),
 }
 for _op, _stem in ((0x58, "add"), (0x5C, "sub"), (0x59, "mul"), (0x5E, "div")):
     _SSE_FORMS[(_op, "")] = (_stem + "ps", "VW")
@@ -250,6 +301,35 @@ _SSE_FORMS[(0x51, "66")] = ("sqrtpd", "VW")
 _SSE_FORMS[(0x51, "f3")] = ("sqrtss", "SS")
 _SSE_FORMS[(0x51, "f2")] = ("sqrtsd", "SD")
 
+# 66 0F 38 map (SSSE3 / SSE4.1) and 66 0F 3A map (imm8 forms).
+_SSE_FORMS_38 = {
+    0x00: ("pshufb", "VW"), 0x01: ("phaddw", "VW"), 0x02: ("phaddd", "VW"),
+    0x03: ("phaddsw", "VW"), 0x04: ("pmaddubsw", "VW"), 0x05: ("phsubw", "VW"),
+    0x06: ("phsubd", "VW"), 0x07: ("phsubsw", "VW"), 0x08: ("psignb", "VW"),
+    0x09: ("psignw", "VW"), 0x0A: ("psignd", "VW"), 0x0B: ("pmulhrsw", "VW"),
+    0x10: ("pblendvb", "VW"), 0x14: ("blendvps", "VW"), 0x15: ("blendvpd", "VW"),
+    0x17: ("ptest", "VW"), 0x1C: ("pabsb", "VW"), 0x1D: ("pabsw", "VW"),
+    0x1E: ("pabsd", "VW"),
+    0x20: ("pmovsxbw", "VW64"), 0x21: ("pmovsxbd", "SS"), 0x22: ("pmovsxbq", "VM16"),
+    0x23: ("pmovsxwd", "VW64"), 0x24: ("pmovsxwq", "SS"), 0x25: ("pmovsxdq", "VW64"),
+    0x28: ("pmuldq", "VW"), 0x29: ("pcmpeqq", "VW"), 0x2A: ("movntdqa", "VW"),
+    0x2B: ("packusdw", "VW"),
+    0x30: ("pmovzxbw", "VW64"), 0x31: ("pmovzxbd", "SS"), 0x32: ("pmovzxbq", "VM16"),
+    0x33: ("pmovzxwd", "VW64"), 0x34: ("pmovzxwq", "SS"), 0x35: ("pmovzxdq", "VW64"),
+    0x37: ("pcmpgtq", "VW"),
+    0x38: ("pminsb", "VW"), 0x39: ("pminsd", "VW"), 0x3A: ("pminuw", "VW"),
+    0x3B: ("pminud", "VW"), 0x3C: ("pmaxsb", "VW"), 0x3D: ("pmaxsd", "VW"),
+    0x3E: ("pmaxuw", "VW"), 0x3F: ("pmaxud", "VW"), 0x40: ("pmulld", "VW"),
+}
+_SSE_FORMS_3A = {
+    0x08: ("roundps", "VWI"), 0x09: ("roundpd", "VWI"), 0x0A: ("roundss", "SSI"),
+    0x0B: ("roundsd", "SDI"), 0x0C: ("blendps", "VWI"), 0x0D: ("blendpd", "VWI"),
+    0x0E: ("pblendw", "VWI"), 0x0F: ("palignr", "VWII"),
+    0x14: ("pextrb", "RVI"), 0x15: ("pextrw", "RWII"), 0x16: ("pextrd", "RDX"),
+    0x17: ("extractps", "RFI"), 0x20: ("pinsrb", "VEI8"), 0x21: ("insertps", "SSI"),
+    0x22: ("pinsrd", "VEIX"),
+}
+
 # 66 0F 71/72/73 group shifts: ModRM.reg selects the operation; ModRM.rm is the xmm destination.
 _SSE_SHIFT_GROUP = {
     0x71: {2: "psrlw", 4: "psraw", 6: "psllw"},
@@ -257,8 +337,13 @@ _SSE_SHIFT_GROUP = {
     0x73: {2: "psrlq", 3: "psrldq", 6: "psllq", 7: "pslldq"},
 }
 SIMD_LEGACY_MNEMONICS = frozenset(
-    [m for m, _ in _SSE_FORMS.values()] + ["movd", "movq"]
+    [m for m, _ in _SSE_FORMS.values()] + [m for m, _ in _SSE_FORMS_38.values()]
+    + [m for m, _ in _SSE_FORMS_3A.values()]
+    + ["movd", "movq", "movhlps", "movlhps"]
     + [m for g in _SSE_SHIFT_GROUP.values() for m in g.values()])
+# SIMD instructions that write x86 flags (not part of the arm-NZCV contract).
+SIMD_FLAG_MNEMONICS = {"comiss": "ZCP", "ucomiss": "ZCP", "comisd": "ZCP",
+                       "ucomisd": "ZCP", "ptest": "ZC"}
 
 
 def _sse_prefix(opsize, rep):
@@ -469,6 +554,7 @@ def _finish(buf, pos, end, ins, start, mnem, opspec, state, addr, opcode_byte):
 def _classify(ins, mnem, cc_index, state):
     if mnem in SIMD_LEGACY_MNEMONICS:
         ins.kind = "simd"
+        ins.flags_w = SIMD_FLAG_MNEMONICS.get(mnem, "")
         return
     cc = cc_index
     if mnem == "jcc":
@@ -662,15 +748,26 @@ def decode_one(buf, pos, end, addr):
                 raise DecodeError("truncated 0F38")
             opcode_byte = buf[pos]
             pos += 1
+            if _sse_prefix(opsize, rep) == "66" and opcode_byte in _SSE_FORMS_38:
+                mnem, form = _SSE_FORMS_38[opcode_byte]
+                return _finish_simd(buf, pos, end, ins, start, mnem, form,
+                                    state, addr, opcode_byte)
             spec = ("simd", "V W")
         elif op == 0x3A:
             if pos >= end:
                 raise DecodeError("truncated 0F3A")
             opcode_byte = buf[pos]
             pos += 1
+            if _sse_prefix(opsize, rep) == "66" and opcode_byte in _SSE_FORMS_3A:
+                mnem, form = _SSE_FORMS_3A[opcode_byte]
+                return _finish_simd(buf, pos, end, ins, start, mnem, form,
+                                    state, addr, opcode_byte)
             spec = ("simd", "V W Ib")
         else:
             pfx = _sse_prefix(opsize, rep)
+            if op == 0xB8 and rep == "f3" and not opsize:
+                return _finish(buf, pos, end, ins, start, "popcnt", "Gv Ev",
+                               state, addr, opcode_byte)
             if op in _SSE_SHIFT_GROUP and pfx == "66":
                 return _finish_simd(buf, pos, end, ins, start, "pshift", "VSHI",
                                     state, addr, opcode_byte)
@@ -759,6 +856,67 @@ def _finish_simd(buf, pos, end, ins, start, mnem, form, state, addr, opcode_byte
     elif form == "VWI":
         imm, pos = _read_imm(buf, pos, end, 1, signed=False)
         ops = [vreg(reg_field), wreg(16), ("i", imm, 1)]
+    elif form == "VWII":
+        imm, pos = _read_imm(buf, pos, end, 1, signed=False)
+        ops = [vreg(reg_field), wreg(16), ("i", imm, 1)]
+    elif form == "VM64":
+        op = wreg(8)
+        if op[0] == "v":
+            # register form of 0F 12 / 0F 16 (no 66 prefix) is movhlps / movlhps
+            if mnem == "movlps":
+                mnem, ops = "movhlps", [vreg(reg_field), vreg(op[1])]
+            elif mnem == "movhps":
+                mnem, ops = "movlhps", [vreg(reg_field), vreg(op[1])]
+            else:
+                mnem, ops = "simd", [vreg(reg_field), op]
+        else:
+            ops = [vreg(reg_field), op]
+    elif form == "M64V":
+        op = wreg(8)
+        if op[0] == "v":
+            mnem, ops = "simd", [op, vreg(reg_field)]
+        else:
+            ops = [op, vreg(reg_field)]
+    elif form == "GMV":
+        op = wreg(16)
+        if op[0] != "v":
+            mnem, ops = "simd", [("r", reg_field, 4), op]
+        else:
+            ops = [("r", reg_field, 4), op]
+    elif form in ("SSI", "SDI"):
+        imm, pos = _read_imm(buf, pos, end, 1, signed=False)
+        ops = [vreg(reg_field), wreg(8 if form == "SDI" else 4), ("i", imm, 1)]
+    elif form == "GMI":
+        imm, pos = _read_imm(buf, pos, end, 1, signed=False)
+        ops = [("r", reg_field, 4), wreg(16), ("i", imm, 1)]
+        if ops[1][0] != "v":
+            mnem = "simd"
+    elif form == "VEI":
+        imm, pos = _read_imm(buf, pos, end, 1, signed=False)
+        ops = [vreg(reg_field), rm_make(2), ("i", imm, 1)]
+    elif form == "VEI8":
+        imm, pos = _read_imm(buf, pos, end, 1, signed=False)
+        ops = [vreg(reg_field), rm_make(1), ("i", imm, 1)]
+    elif form == "VEIX":
+        imm, pos = _read_imm(buf, pos, end, 1, signed=False)
+        ops = [vreg(reg_field), rm_make(8 if state["rexw"] else 4), ("i", imm, 1)]
+    elif form == "VM16":
+        ops = [vreg(reg_field), wreg(2)]
+    elif form == "VI":
+        ops = [vreg(reg_field), rm_make(8 if state["rexw"] else 4)]
+    elif form in ("TS", "TD"):
+        ops = [("r", reg_field, 8 if state["rexw"] else 4), wreg(8 if form == "TD" else 4)]
+    elif form in ("RVI", "RWII", "RDX", "RFI"):
+        imm, pos = _read_imm(buf, pos, end, 1, signed=False)
+        if form == "RVI":
+            dm = rm_make(1)
+        elif form == "RWII":
+            dm = rm_make(2)
+        elif form == "RFI":
+            dm = rm_make(4)
+        else:
+            dm = rm_make(8 if state["rexw"] else 4)
+        ops = [dm, vreg(reg_field), ("i", imm, 1)]
     else:
         raise DecodeError(f"bad SSE form {form}")
     ins.mnem = mnem
@@ -889,8 +1047,8 @@ INV_COND = {v: k for k, v in COND.items()}
 INV = {"eq": "ne", "ne": "eq", "cs": "cc", "cc": "cs", "mi": "pl", "pl": "mi",
        "vs": "vc", "vc": "vs", "hi": "ls", "ls": "hi", "ge": "lt", "lt": "ge",
        "gt": "le", "le": "gt", "al": "al"}
-NEON_SHAPE = {"16b": 0, "8h": 1, "4s": 2, "2d": 3}
-NEON_ESIZE = {"16b": 8, "8h": 16, "4s": 32, "2d": 64}
+NEON_SHAPE = {"16b": 0, "8h": 1, "4s": 2, "2d": 3, "8b": 0, "4h": 1, "2s": 2}
+NEON_ESIZE = {"16b": 8, "8h": 16, "4s": 32, "2d": 64, "8b": 8, "4h": 16, "2s": 32}
 
 
 def _bitmask_imm(value, width):
@@ -1017,9 +1175,12 @@ class Asm:
         if not nz:
             self.movz(rd, 0)
         elif len(nzc) < len(nz):
-            self.movn(rd, chunks[nzc[0]] ^ 0xFFFF, nzc[0])
-            for i in nzc[1:]:
-                self.movk(rd, chunks[i], i)
+            if not nzc:
+                self.movn(rd, 0)
+            else:
+                self.movn(rd, chunks[nzc[0]] ^ 0xFFFF, nzc[0])
+                for i in nzc[1:]:
+                    self.movk(rd, chunks[i], i)
         else:
             self.movz(rd, chunks[nz[0]], nz[0])
             for i in nz[1:]:
@@ -1290,17 +1451,29 @@ class Asm:
     def msr_nzcv(self, rt):
         self.emit(0xD51B4200 | rt)
 
+    def msr_cpacr_el1(self, rt):
+        self.emit(0xD5181040 | rt)
+
+    def mrs_sctlr_el1(self, rt):
+        self.emit(0xD5381000 | rt)
+
+    def msr_sctlr_el1(self, rt):
+        self.emit(0xD5181000 | rt)
+
+    def isb(self):
+        self.emit(0xD5033FDF)
+
     def rev(self, rd, rn, sf=1):
         self.emit((0xDAC00C00 if sf else 0x5AC00800) | rn << 5 | rd)
 
     # SIMD / floating point (128-bit vector registers v0-v31; size is bytes: 4, 8 or 16)
     def ldr_v(self, rt, rn, off=0, size=16):
-        base = {4: 0xBD400000, 8: 0xFD400000, 16: 0x3DC00000}[size]
+        base = {1: 0x3D400000, 2: 0x7D400000, 4: 0xBD400000, 8: 0xFD400000, 16: 0x3DC00000}[size]
         assert 0 <= off < 4096 * size and off % size == 0
         self.emit(base | (off // size) << 10 | rn << 5 | rt)
 
     def str_v(self, rt, rn, off=0, size=16):
-        base = {4: 0xBD000000, 8: 0xFD000000, 16: 0x3D800000}[size]
+        base = {1: 0x3D000000, 2: 0x7D000000, 4: 0xBD000000, 8: 0xFD000000, 16: 0x3D800000}[size]
         assert 0 <= off < 4096 * size and off % size == 0
         self.emit(base | (off // size) << 10 | rn << 5 | rt)
 
@@ -1417,6 +1590,10 @@ class Asm:
     def movi_zero(self, rd):
         self.emit(0x4F00E400 | rd)
 
+    def movi_b(self, rd, imm):
+        """MOVI vD.16b, #imm (byte immediate)."""
+        self.emit(0x4F00E400 | (imm & 0xFF) << 5 | rd)
+
     def ins_gpr_d(self, rd, rn, lane=0):
         self.emit(0x4E001C00 | (((lane << 4) | 8) << 16) | rn << 5 | rd)
 
@@ -1453,6 +1630,482 @@ class Asm:
         """TBL vD.16b, {vN.16b}, vM.16b: byte-wise lookup in one 16-byte table."""
         self.emit(0x4E000000 | rm << 16 | rn << 5 | rd)
 
+    # -- extended NEON encoders (SSE3/SSSE3/SSE4.1 support) --
+    def neon_mul(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E209C00, rd, rn, rm, shape)
+
+    def neon_mla(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E209400, rd, rn, rm, shape)
+
+    def neon_mls(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E209400, rd, rn, rm, shape)
+
+    def neon_addp(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E20BC00, rd, rn, rm, shape)
+
+    def neon_smaxp(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E20A400, rd, rn, rm, shape)
+
+    def neon_sminp(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E20AC00, rd, rn, rm, shape)
+
+    def neon_umaxp(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E20A400, rd, rn, rm, shape)
+
+    def neon_uminp(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E20AC00, rd, rn, rm, shape)
+
+    def neon_cmtst(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E208C00, rd, rn, rm, shape)
+
+    def neon_cmge(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E203C00, rd, rn, rm, shape)
+
+    def neon_cmhi(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E203400, rd, rn, rm, shape)
+
+    def neon_cmhs(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E203C00, rd, rn, rm, shape)
+
+    def neon_cmgt0(self, rd, rn, shape="16b"):
+        self._neon_two(0x4E208800, rd, rn, shape)
+
+    def neon_cmge0(self, rd, rn, shape="16b"):
+        self._neon_two(0x6E208800, rd, rn, shape)
+
+    def neon_cmlt0(self, rd, rn, shape="16b"):
+        self._neon_two(0x4E20A800, rd, rn, shape)
+
+    def neon_cmle0(self, rd, rn, shape="16b"):
+        self._neon_two(0x6E209800, rd, rn, shape)
+
+    def neon_cmeq0(self, rd, rn, shape="16b"):
+        self._neon_two(0x4E209800, rd, rn, shape)
+
+    def neon_sshl(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E204400, rd, rn, rm, shape)
+
+    def neon_ushl(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E204400, rd, rn, rm, shape)
+
+    def neon_sabd(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E207400, rd, rn, rm, shape)
+
+    def neon_uabd(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E207400, rd, rn, rm, shape)
+
+    def neon_saba(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E207C00, rd, rn, rm, shape)
+
+    def neon_uaba(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E207C00, rd, rn, rm, shape)
+
+    def neon_shadd(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E200400, rd, rn, rm, shape)
+
+    def neon_uhadd(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E200400, rd, rn, rm, shape)
+
+    def neon_shsub(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E202400, rd, rn, rm, shape)
+
+    def neon_uhsub(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x6E202400, rd, rn, rm, shape)
+
+    def neon_sqdmulh(self, rd, rn, rm, shape="8h"):
+        self._neon_three(0x4E20B400, rd, rn, rm, shape)
+
+    def neon_sqrdmulh(self, rd, rn, rm, shape="8h"):
+        self._neon_three(0x6E20B400, rd, rn, rm, shape)
+
+    def neon_bsl(self, rd, rn, rm):
+        self.emit(0x6E601C00 | rm << 16 | rn << 5 | rd)
+
+    def neon_bit(self, rd, rn, rm):
+        self.emit(0x6EA01C00 | rm << 16 | rn << 5 | rd)
+
+    def neon_bif(self, rd, rn, rm):
+        self.emit(0x6EE01C00 | rm << 16 | rn << 5 | rd)
+
+    # long / widening three-different: sshape is the source shape (8b/4h/2s)
+    def _neon_long(self, base, rd, rn, rm, sshape, q=False):
+        self.emit(base | (0x40000000 if q else 0) | NEON_SHAPE[sshape] << 22 | rm << 16 | rn << 5 | rd)
+
+    def neon_smull(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x0E20C000, rd, rn, rm, sshape, q)
+
+    def neon_umull(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x2E20C000, rd, rn, rm, sshape, q)
+
+    def neon_smlal(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x0E208000, rd, rn, rm, sshape, q)
+
+    def neon_umlal(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x2E208000, rd, rn, rm, sshape, q)
+
+    def neon_smlsl(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x0E20A000, rd, rn, rm, sshape, q)
+
+    def neon_umlsl(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x2E20A000, rd, rn, rm, sshape, q)
+
+    def neon_sqdmlal(self, rd, rn, rm, sshape="4h", q=False):
+        self._neon_long(0x0E209000, rd, rn, rm, sshape, q)
+
+    def neon_sqdmlsl(self, rd, rn, rm, sshape="4h", q=False):
+        self._neon_long(0x0E20B000, rd, rn, rm, sshape, q)
+
+    def neon_sqdmull(self, rd, rn, rm, sshape="4h", q=False):
+        self._neon_long(0x0E20D000, rd, rn, rm, sshape, q)
+
+    def neon_saddl(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x0E200000, rd, rn, rm, sshape, q)
+
+    def neon_uaddl(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x2E200000, rd, rn, rm, sshape, q)
+
+    def neon_ssubl(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x0E202000, rd, rn, rm, sshape, q)
+
+    def neon_usubl(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x2E202000, rd, rn, rm, sshape, q)
+
+    def neon_saddw(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x0E201000, rd, rn, rm, sshape, q)
+
+    def neon_uaddw(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x2E201000, rd, rn, rm, sshape, q)
+
+    def neon_ssubw(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x0E203000, rd, rn, rm, sshape, q)
+
+    def neon_usubw(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x2E203000, rd, rn, rm, sshape, q)
+
+    def neon_sabdl(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x0E207000, rd, rn, rm, sshape, q)
+
+    def neon_uabdl(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x2E207000, rd, rn, rm, sshape, q)
+
+    def neon_sabal(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x0E205000, rd, rn, rm, sshape, q)
+
+    def neon_uabal(self, rd, rn, rm, sshape="8b", q=False):
+        self._neon_long(0x2E205000, rd, rn, rm, sshape, q)
+
+    # two-register misc
+    def _neon_two(self, base, rd, rn, shape=None, q=True, size=None):
+        shp = size if size is not None else NEON_SHAPE[shape]
+        self.emit(base | (0x40000000 if q else 0) | shp << 22 | rn << 5 | rd)
+
+    def neon_abs(self, rd, rn, shape="16b"):
+        self._neon_two(0x4E20B800, rd, rn, shape)
+
+    def neon_neg(self, rd, rn, shape="16b"):
+        self._neon_two(0x6E20B800, rd, rn, shape)
+
+    def neon_sqabs(self, rd, rn, shape="16b"):
+        self._neon_two(0x4E207800, rd, rn, shape)
+
+    def neon_sqneg(self, rd, rn, shape="16b"):
+        self._neon_two(0x6E207800, rd, rn, shape)
+
+    def neon_not(self, rd, rn):
+        self._neon_two(0x6E205800, rd, rn, size=0)
+
+    def neon_cnt(self, rd, rn):
+        self._neon_two(0x4E205800, rd, rn, size=0)
+
+    def neon_zip1(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E003800, rd, rn, rm, shape)
+
+    def neon_zip2(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E007800, rd, rn, rm, shape)
+
+    def neon_uzp1(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E001800, rd, rn, rm, shape)
+
+    def neon_uzp2(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E005800, rd, rn, rm, shape)
+
+    def neon_trn1(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E002800, rd, rn, rm, shape)
+
+    def neon_trn2(self, rd, rn, rm, shape="16b"):
+        self._neon_three(0x4E006800, rd, rn, rm, shape)
+
+    def neon_rev64(self, rd, rn, shape="16b", q=True):
+        self._neon_two(0x0E200800, rd, rn, shape, q)
+
+    def neon_rev32(self, rd, rn, shape="16b", q=True):
+        self._neon_two(0x2E200800, rd, rn, shape, q)
+
+    def neon_rev16(self, rd, rn, shape="16b", q=True):
+        self._neon_two(0x0E201800, rd, rn, shape, q)
+
+    def neon_xtn(self, rd, rn, ssize, q=False):
+        self.emit(0x0E212800 | (0x40000000 if q else 0) | ssize << 22 | rn << 5 | rd)
+
+    def neon_sqxtn(self, rd, rn, ssize, q=False):
+        self.emit(0x0E214800 | (0x40000000 if q else 0) | ssize << 22 | rn << 5 | rd)
+
+    def neon_uqxtn(self, rd, rn, ssize, q=False):
+        self.emit(0x2E214800 | (0x40000000 if q else 0) | ssize << 22 | rn << 5 | rd)
+
+    def neon_sqxtun(self, rd, rn, ssize, q=False):
+        self.emit(0x2E212800 | (0x40000000 if q else 0) | ssize << 22 | rn << 5 | rd)
+
+    def neon_uaddlp(self, rd, rn, shape="16b"):
+        self._neon_two(0x6E202800, rd, rn, shape)
+
+    def neon_saddlp(self, rd, rn, shape="16b"):
+        self._neon_two(0x4E202800, rd, rn, shape)
+
+    def neon_fcvtn(self, rd, rn, dbl=False, q=False):
+        self.emit((0x0E616800 if dbl else 0x0E216800) | (0x40000000 if q else 0) | rn << 5 | rd)
+
+    def neon_fcvtl(self, rd, rn, dbl=False, q=False):
+        self.emit((0x0E617800 if dbl else 0x0E217800) | (0x40000000 if q else 0) | rn << 5 | rd)
+
+    # two-register conversions and rounding; dbl selects the 64-bit element form
+    def _neon_fpconvert(self, base, rd, rn, dbl):
+        self.emit(base | (0x400000 if dbl else 0) | rn << 5 | rd)
+
+    def neon_scvtf(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x4E21D800, rd, rn, dbl)
+
+    def neon_ucvtf(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x6E21D800, rd, rn, dbl)
+
+    def neon_fcvtzs(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x4EA1B800, rd, rn, dbl)
+
+    def neon_fcvtzu(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x6EA1B800, rd, rn, dbl)
+
+    def neon_fcvtns(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x4E21A800, rd, rn, dbl)
+
+    def neon_fcvtps(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x4EA1A800, rd, rn, dbl)
+
+    def neon_fcvtms(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x4E21B800, rd, rn, dbl)
+
+    def neon_fcvtas(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x4E21C800, rd, rn, dbl)
+
+    def neon_frintn(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x4E218800, rd, rn, dbl)
+
+    def neon_frintm(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x4E219800, rd, rn, dbl)
+
+    def neon_frintp(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x4EA18800, rd, rn, dbl)
+
+    def neon_frintz(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x4EA19800, rd, rn, dbl)
+
+    def neon_frintx(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x6E219800, rd, rn, dbl)
+
+    def neon_frinta(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x6E218800, rd, rn, dbl)
+
+    def neon_frinti(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x6EA19800, rd, rn, dbl)
+
+    def fabs_v(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x4EA0F800, rd, rn, dbl)
+
+    def fneg_v(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x6EA0F800, rd, rn, dbl)
+
+    def _fp_cmp_v(self, base, rd, rn, rm, dbl):
+        self.emit(base | (0x400000 if dbl else 0) | rm << 16 | rn << 5 | rd)
+
+    def fcmeq_v(self, rd, rn, rm, dbl=False):
+        self._fp_cmp_v(0x4E20E400, rd, rn, rm, dbl)
+
+    def fcmgt_v(self, rd, rn, rm, dbl=False):
+        self._fp_cmp_v(0x6EA0E400, rd, rn, rm, dbl)
+
+    def fcmge_v(self, rd, rn, rm, dbl=False):
+        self._fp_cmp_v(0x6E20E400, rd, rn, rm, dbl)
+
+    def fcmgt0_v(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x4EA0C800, rd, rn, dbl)
+
+    def fcmge0_v(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x6EA0C800, rd, rn, dbl)
+
+    def fcmeq0_v(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x4EA0D800, rd, rn, dbl)
+
+    def fcmle0_v(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x6EA0D800, rd, rn, dbl)
+
+    def fcmlt0_v(self, rd, rn, dbl=False):
+        self._neon_fpconvert(0x4EA0E800, rd, rn, dbl)
+
+    def fmin_v(self, rd, rn, rm, dbl=False):
+        self._fp_cmp_v(0x4EA0F400, rd, rn, rm, dbl)
+
+    def fmax_v(self, rd, rn, rm, dbl=False):
+        self._fp_cmp_v(0x4E20F400, rd, rn, rm, dbl)
+
+    def fminnm_v(self, rd, rn, rm, dbl=False):
+        self._fp_cmp_v(0x4EA0C400, rd, rn, rm, dbl)
+
+    def fmaxnm_v(self, rd, rn, rm, dbl=False):
+        self._fp_cmp_v(0x4E20C400, rd, rn, rm, dbl)
+
+    def fmla_v(self, rd, rn, rm, dbl=False):
+        self._fp_cmp_v(0x4E20CC00, rd, rn, rm, dbl)
+
+    def fmls_v(self, rd, rn, rm, dbl=False):
+        self._fp_cmp_v(0x4EA0CC00, rd, rn, rm, dbl)
+
+    # across-lanes reductions
+    def _neon_across(self, base, rd, rn, shape, q=True):
+        self.emit(base | (0x40000000 if q else 0) | NEON_SHAPE[shape] << 22 | rn << 5 | rd)
+
+    def neon_addv(self, rd, rn, shape="16b", q=True):
+        self._neon_across(0x0E31B800, rd, rn, shape, q)
+
+    def neon_saddlv(self, rd, rn, shape="16b"):
+        self._neon_across(0x0E303800, rd, rn, shape)
+
+    def neon_uaddlv(self, rd, rn, shape="16b"):
+        self._neon_across(0x2E303800, rd, rn, shape)
+
+    def neon_smaxv(self, rd, rn, shape="16b"):
+        self._neon_across(0x0E30A800, rd, rn, shape)
+
+    def neon_sminv(self, rd, rn, shape="16b"):
+        self._neon_across(0x0E31A800, rd, rn, shape)
+
+    def neon_umaxv(self, rd, rn, shape="16b"):
+        self._neon_across(0x2E30A800, rd, rn, shape)
+
+    def neon_uminv(self, rd, rn, shape="16b"):
+        self._neon_across(0x2E31A800, rd, rn, shape)
+
+    def neon_fmaxv(self, rd, rn):
+        self.emit(0x6E30F800 | rn << 5 | rd)
+
+    def neon_fminv(self, rd, rn):
+        self.emit(0x6EB0F800 | rn << 5 | rd)
+
+    # immediate shifts/narrowing/widening
+    def neon_shrn(self, rd, rn, dshape, shift, q=False):
+        bits = NEON_ESIZE[dshape]
+        assert 1 <= shift <= bits
+        self.emit(0x0F008400 | (0x40000000 if q else 0) | (2 * bits - shift) << 16 | rn << 5 | rd)
+
+    def neon_sshll(self, rd, rn, dshape, shift=0, q=False, unsigned=False):
+        bits = NEON_ESIZE[dshape] // 2
+        assert 0 <= shift < bits
+        self.emit(0x0F00A400 | (0x20000000 if unsigned else 0) | (0x40000000 if q else 0) |
+                  (bits + shift) << 16 | rn << 5 | rd)
+
+    # element/lane moves
+    def _neon_imm5(self, size, lane):
+        return (lane << ({1: 1, 2: 2, 4: 3, 8: 4}[size])) | size
+
+    def neon_umov(self, rd, rn, size, lane, x=False):
+        self.emit(0x0E003C00 | self._neon_imm5(size, lane) << 16 | (0x40000000 if x else 0) |
+                  rn << 5 | rd)
+
+    def neon_smov(self, rd, rn, size, lane, x=False):
+        self.emit(0x0E002C00 | self._neon_imm5(size, lane) << 16 | (0x40000000 if x else 0) |
+                  rn << 5 | rd)
+
+    def neon_dup_gpr(self, rd, rn, size):
+        self.emit(0x4E000C00 | size << 16 | rn << 5 | rd)
+
+    def neon_dup_elem(self, rd, rn, size, lane):
+        self.emit(0x4E000400 | self._neon_imm5(size, lane) << 16 | rn << 5 | rd)
+
+    def neon_ins_gpr(self, rd, rn, size, lane):
+        self.emit(0x4E001C00 | self._neon_imm5(size, lane) << 16 | rn << 5 | rd)
+
+    def neon_movi_b(self, rd, imm8):
+        imm8 &= 0xFF
+        self.emit(0x4F00E400 | ((imm8 >> 5) & 7) << 16 | (imm8 & 0x1F) << 5 | rd)
+
+    # scalar FP
+    def fcmp_s(self, rn, rm, dbl=False):
+        self.emit((0x1E602000 if dbl else 0x1E202000) | rm << 16 | rn << 5)
+
+    def fcvt_s_d(self, rd, rn):
+        self.emit(0x1E624000 | rn << 5 | rd)
+
+    def fcvt_d_s(self, rd, rn):
+        self.emit(0x1E22C000 | rn << 5 | rd)
+
+    def scvtf_s_w(self, rd, rn):
+        self.emit(0x1E220000 | rn << 5 | rd)
+
+    def scvtf_s_x(self, rd, rn):
+        self.emit(0x9E220000 | rn << 5 | rd)
+
+    def scvtf_d_w(self, rd, rn):
+        self.emit(0x1E620000 | rn << 5 | rd)
+
+    def scvtf_d_x(self, rd, rn):
+        self.emit(0x9E620000 | rn << 5 | rd)
+
+    def fcvtzs_w_s(self, rd, rn):
+        self.emit(0x1E380000 | rn << 5 | rd)
+
+    def fcvtzs_x_s(self, rd, rn):
+        self.emit(0x9E380000 | rn << 5 | rd)
+
+    def fcvtzs_w_d(self, rd, rn):
+        self.emit(0x1E780000 | rn << 5 | rd)
+
+    def fcvtzs_x_d(self, rd, rn):
+        self.emit(0x9E780000 | rn << 5 | rd)
+
+    def fcvtns_w_s(self, rd, rn):
+        self.emit(0x1E200000 | rn << 5 | rd)
+
+    def fcvtns_x_s(self, rd, rn):
+        self.emit(0x9E200000 | rn << 5 | rd)
+
+    def fcvtns_w_d(self, rd, rn):
+        self.emit(0x1E600000 | rn << 5 | rd)
+
+    def fcvtns_x_d(self, rd, rn):
+        self.emit(0x9E600000 | rn << 5 | rd)
+
+    def _frint_s(self, base, rd, rn, dbl):
+        self.emit(base | (0x400000 if dbl else 0) | rn << 5 | rd)
+
+    def frintn_s(self, rd, rn, dbl=False):
+        self._frint_s(0x1E244000, rd, rn, dbl)
+
+    def frintm_s(self, rd, rn, dbl=False):
+        self._frint_s(0x1E254000, rd, rn, dbl)
+
+    def frintp_s(self, rd, rn, dbl=False):
+        self._frint_s(0x1E24C000, rd, rn, dbl)
+
+    def frintz_s(self, rd, rn, dbl=False):
+        self._frint_s(0x1E25C000, rd, rn, dbl)
+
+    def fabs_s(self, rd, rn, dbl=False):
+        self._frint_s(0x1E20C000, rd, rn, dbl)
+
+    def fneg_s(self, rd, rn, dbl=False):
+        self._frint_s(0x1E214000, rd, rn, dbl)
+
+    def fmov_s(self, rd, rn):
+        self.emit(0x1E204000 | rn << 5 | rd)
+
 
 # ---------------------------------------------------------------------------
 # guest->host register/flag contract
@@ -1477,7 +2130,7 @@ EF_CF, EF_PF, EF_AF, EF_ZF, EF_SF, EF_OF = 0x1, 0x4, 0x10, 0x40, 0x80, 0x800
 # guest xmm0..xmm15 -> host v16..v31; v0/v1 are SIMD scratch for memory sources, shifts and
 # shuffle indices. The integer runtime never touches vector registers.
 XMM_BASE = 16
-VTMP, VTMP2 = 0, 1
+VTMP, VTMP2, VTMP3, VTMP4, VTMP5, VTMP6, VTMP7 = 0, 1, 2, 3, 4, 5, 6
 
 # legacy SSE mnemonics handled by _emit_simd
 SSE_PACKED = {}
@@ -1508,6 +2161,24 @@ SSE_LOGIC = {
     "xorps": "xor", "xorpd": "xor", "pxor": "xor",
 }
 SSE_FP_STEMS = {"add", "sub", "mul", "div", "sqrt"}
+SSE_PACKED.update({
+    "pmullw": ("neon_mul", "8h"), "pmulld": ("neon_mul", "4s"),
+    "pcmpeqq": ("neon_cmeq", "2d"), "pcmpgtq": ("neon_cmgt", "2d"),
+    "pminsb": ("neon_smin", "16b"), "pmaxsb": ("neon_smax", "16b"),
+    "pminsd": ("neon_smin", "4s"), "pmaxsd": ("neon_smax", "4s"),
+    "pminuw": ("neon_umin", "8h"), "pmaxuw": ("neon_umax", "8h"),
+    "pminud": ("neon_umin", "4s"), "pmaxud": ("neon_umax", "4s"),
+    "pabsb": ("neon_abs", "16b"), "pabsw": ("neon_abs", "8h"), "pabsd": ("neon_abs", "4s"),
+})
+# x86 unpack/pack forms map onto NEON zip/unpack and narrowing steps.
+SSE_UNPACK = {
+    "punpcklbw": ("neon_zip1", "16b"), "punpckhbw": ("neon_zip2", "16b"),
+    "punpcklwd": ("neon_zip1", "8h"), "punpckhwd": ("neon_zip2", "8h"),
+    "punpckldq": ("neon_zip1", "4s"), "punpckhdq": ("neon_zip2", "4s"),
+    "punpcklqdq": ("neon_zip1", "2d"), "punpckhqdq": ("neon_zip2", "2d"),
+    "unpcklps": ("neon_zip1", "4s"), "unpckhps": ("neon_zip2", "4s"),
+    "unpcklpd": ("neon_zip1", "2d"), "unpckhpd": ("neon_zip2", "2d"),
+}
 
 
 class UnhandledInsn(Exception):
@@ -2638,6 +3309,12 @@ class FunctionTranslator:
             srcv = self._sse_src(ins, src, 16)
             if stem == "sqrt":
                 a.fsqrt_v(dstv, srcv, dbl)
+                # x86 invalid sqrt returns the negative QNaN indefinite; NEON gives +QNaN
+                a.movi_zero(VTMP3)
+                a.fcmgt_v(VTMP2, VTMP3, srcv, dbl)      # 0 > src: negative, not NaN
+                self._vconst(VTMP7, struct.pack("<2d" if dbl else "<4f", *( [-float("nan")] * (2 if dbl else 4) )))
+                a.neon_bsl(VTMP2, VTMP7, dstv)
+                a.neon_mov(dstv, VTMP2)
             else:
                 getattr(a, f"f{stem}_v")(dstv, dstv, srcv, dbl)
             return
@@ -2646,6 +3323,13 @@ class FunctionTranslator:
         srcv = self._sse_src(ins, src, size)
         if stem == "sqrt":
             a.fsqrt_s(VTMP, srcv, dbl)
+            lbl_ok = self._skip_lbl()
+            a.movi_zero(VTMP3)
+            a.fcmp_s(srcv, VTMP3, dbl)
+            a.bcond("pl", lbl_ok)                  # not negative (incl. NaN): keep fsqrt result
+            a.li(T0, 0xFFF8000000000000 if dbl else 0xFFC00000)
+            a.neon_ins_gpr(VTMP, T0, size, 0)
+            a.label(lbl_ok)
         else:
             getattr(a, f"f{stem}_s")(VTMP, dstv, srcv, dbl)
         a.ins_elem(dstv, VTMP, size=size)       # legacy scalar ops preserve bits 127:32|64
@@ -2663,6 +3347,654 @@ class FunctionTranslator:
         a.ins_gpr_d(VTMP2, T1, lane=1)
         a.tbl(dstv, srcv, VTMP2)
 
+    # -- extended SIMD (SSE2/SSE3/SSSE3/SSE4.1) helpers --
+    def _vconst(self, vd, data):
+        """Load a 16-byte little-endian constant into vector register vd (clobbers T0)."""
+        a = self.asm
+        lo = int.from_bytes(data[:8], "little")
+        hi = int.from_bytes(data[8:], "little")
+        if lo == 0 and hi == 0:
+            a.movi_zero(vd)
+            return
+        a.li(T0, lo)
+        a.fmov_d_from_x(vd, T0)
+        if hi:
+            a.li(T0, hi)
+            a.ins_gpr_d(vd, T0, lane=1)
+
+    def _sse_blend_mask(self, outv, keepv, takev, maskbytes):
+        """outv = maskbytes ? takev : keepv (byte-mask in VTMP2)."""
+        a = self.asm
+        self._vconst(VTMP2, maskbytes)
+        a.neon_bsl(VTMP2, takev, keepv)
+        a.neon_mov(outv, VTMP2)
+
+    def _emit_half_move(self, ins):
+        a = self.asm
+        m = ins.mnem
+        dst, src = ins.ops
+        if dst[0] == "v":
+            vd = XMM_BASE + dst[1]
+            if src[0] != "m":
+                raise UnhandledInsn(ins, f"{m} register source")
+            self._mem_addr(src[1], ADDR_T)
+            a.ldr_v(VTMP, ADDR_T, 0, size=8)
+            a.ins_elem(vd, VTMP, size=8, dst_lane=0 if m.startswith("movl") else 1)
+            return
+        if dst[0] == "m":
+            sv = XMM_BASE + src[1]
+            self._mem_addr(dst[1], ADDR_T)
+            if m.startswith("movl"):
+                a.str_v(sv, ADDR_T, 0, size=8)
+            else:
+                a.ext(VTMP, sv, sv, 8)
+                a.str_v(VTMP, ADDR_T, 0, size=8)
+            return
+        raise UnhandledInsn(ins, f"{m} form {dst} {src}")
+
+    def _emit_simd_cc(self, ins, dstv, src):
+        """comiss/ucomiss/comisd/ucomisd: write x86 ZF/PF/CF to ctx EFLAGS."""
+        a = self.asm
+        dbl = ins.mnem.endswith("sd")
+        srcv = self._sse_src(ins, src, 8 if dbl else 4)
+        a.fcmp_s(dstv, srcv, dbl)
+        a.cset(T0, "eq", sf=0)
+        a.cset(T1, "vs", sf=0)
+        a.cset(T2, "cc", sf=0)
+        a.orr_r(T0, T0, T1, sf=0)          # ZF = equal or unordered
+        a.orr_r(T2, T2, T1, sf=0)          # CF = unordered or less-than
+        a.lsl(T0, T0, 6, sf=0)             # ZF at bit 6
+        a.lsl(T1, T1, 2, sf=0)             # PF at bit 2
+        a.orr_r(T0, T0, T1, sf=0)
+        a.orr_r(T0, T0, T2, sf=0)
+        a.stur(T0, CTX_REG, CTX_EFLAGS, size=4)
+        # parity consumers read ctx.res: 1 (odd) for PF=0, 0 (even) for PF=1
+        a.ubfx(T1, T0, 2, 1)
+        a.eor_i(T1, T1, 1, sf=0)
+        a.stur(T1, CTX_REG, CTX_RES, size=8)
+
+    def _emit_ptest(self, ins, dstv, src):
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        a.neon_mov(VTMP3, srcv)            # keep src when a memory load used VTMP
+        a.neon_and(VTMP, dstv, VTMP3)
+        a.neon_umaxv(VTMP2, VTMP, "16b")
+        a.neon_umov(T0, VTMP2, 1, 0)
+        a.neon_bic(VTMP, VTMP3, dstv)      # src & ~dst
+        a.neon_umaxv(VTMP2, VTMP, "16b")
+        a.neon_umov(T1, VTMP2, 1, 0)
+        a.cmp(T0, 0, sf=0)
+        a.cset(T2, "eq", sf=0)
+        a.lsl(T2, T2, 6, sf=0)             # ZF
+        a.cmp(T1, 0, sf=0)
+        a.cset(T3, "eq", sf=0)             # CF
+        a.orr_r(T2, T2, T3, sf=0)
+        a.stur(T2, CTX_REG, CTX_EFLAGS, size=4)
+        a.li(T3, 1)                        # PF is cleared: odd parity for ctx.res
+        a.stur(T3, CTX_REG, CTX_RES, size=8)
+
+    def _emit_fp_cmp(self, ins, dstv, src):
+        """cmpps/cmppd/cmpss/cmpsd with the eight legacy predicates."""
+        a = self.asm
+        m = ins.mnem
+        packed = m[-2:] in ("ps", "pd")
+        dbl = m[-1] == "d"
+        pred = ins.ops[2][1] & 7
+        srcv = self._sse_src(ins, src, 16 if packed else (8 if dbl else 4))
+        if pred == 0:      # EQ
+            a.fcmeq_v(VTMP2, dstv, srcv, dbl)
+        elif pred == 1:    # LT: dst < src == src > dst
+            a.fcmgt_v(VTMP2, srcv, dstv, dbl)
+        elif pred == 2:    # LE: dst <= src == src >= dst
+            a.fcmge_v(VTMP2, srcv, dstv, dbl)
+        elif pred == 3:    # UNORD: !(dst == dst && src == src)
+            a.fcmeq_v(VTMP2, dstv, dstv, dbl)
+            a.fcmeq_v(VTMP3, srcv, srcv, dbl)
+            a.neon_and(VTMP2, VTMP2, VTMP3)
+            a.neon_not(VTMP2, VTMP2)
+        elif pred == 4:    # NEQ: !(dst == src)
+            a.fcmeq_v(VTMP2, dstv, srcv, dbl)
+            a.neon_not(VTMP2, VTMP2)
+        elif pred == 5:    # NLT: !(src > dst)
+            a.fcmgt_v(VTMP2, srcv, dstv, dbl)
+            a.neon_not(VTMP2, VTMP2)
+        elif pred == 6:    # NLE: !(src >= dst)
+            a.fcmge_v(VTMP2, srcv, dstv, dbl)
+            a.neon_not(VTMP2, VTMP2)
+        else:              # ORD: dst == dst && src == src
+            a.fcmeq_v(VTMP2, dstv, dstv, dbl)
+            a.fcmeq_v(VTMP3, srcv, srcv, dbl)
+            a.neon_and(VTMP2, VTMP2, VTMP3)
+        if packed:
+            a.neon_mov(dstv, VTMP2)
+        else:
+            a.ins_elem(dstv, VTMP2, size=8 if dbl else 4)
+
+    def _emit_fp_minmax(self, ins, dstv, src):
+        a = self.asm
+        m = ins.mnem
+        is_max = m.startswith("max")
+        dbl = m[-1] == "d"
+        packed = m[-2:] in ("ps", "pd")
+        srcv = self._sse_src(ins, src, 16 if packed else (8 if dbl else 4))
+        if is_max:
+            a.fcmgt_v(VTMP2, dstv, srcv, dbl)   # dst > src (ordered)
+        else:
+            a.fcmgt_v(VTMP2, srcv, dstv, dbl)   # src > dst (ordered)
+        a.neon_bsl(VTMP2, dstv, srcv)           # mask ? dst : src
+        if packed:
+            a.neon_mov(dstv, VTMP2)
+        else:
+            a.ins_elem(dstv, VTMP2, size=8 if dbl else 4)
+
+    def _emit_f2i_vec(self, ins, dstv, src, round_):
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        if srcv == VTMP:
+            a.neon_mov(VTMP7, srcv)        # preserve memory source across the convert
+            srcv = VTMP7
+        (a.neon_fcvtns if round_ else a.neon_fcvtzs)(VTMP, srcv, False)
+        self._vconst(VTMP2, struct.pack("<4f", 2147483648.0, 2147483648.0, 2147483648.0, 2147483648.0))
+        self._vconst(VTMP3, struct.pack("<4f", -2147483648.0, -2147483648.0, -2147483648.0, -2147483648.0))
+        a.fcmgt_v(VTMP4, VTMP2, srcv, False)    # 2^31 > x
+        a.fcmge_v(VTMP5, srcv, VTMP3, False)    # x >= -2^31
+        a.fcmeq_v(VTMP6, srcv, srcv, False)     # x is not NaN
+        a.neon_and(VTMP4, VTMP4, VTMP5)
+        a.neon_and(VTMP4, VTMP4, VTMP6)
+        self._vconst(VTMP7, struct.pack("<4I", 0x80000000, 0x80000000, 0x80000000, 0x80000000))
+        a.neon_bsl(VTMP4, VTMP, VTMP7)          # valid ? converted : indefinite
+        a.neon_mov(dstv, VTMP4)
+
+    def _emit_f2i_pd(self, ins, dstv, src, round_):
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        (a.neon_fcvtns if round_ else a.neon_fcvtzs)(VTMP2, srcv, True)
+        self._vconst(VTMP3, struct.pack("<2q", -2147483648, -2147483648))
+        self._vconst(VTMP4, struct.pack("<2q", 2147483648, 2147483648))
+        a.fcmeq_v(VTMP5, srcv, srcv, True)
+        a.neon_cmge(VTMP6, VTMP2, VTMP3, "2d")
+        a.neon_cmgt(VTMP7, VTMP4, VTMP2, "2d")
+        a.neon_and(VTMP6, VTMP6, VTMP7)
+        a.neon_and(VTMP6, VTMP6, VTMP5)
+        a.neon_xtn(VTMP, VTMP2, 2)              # .2s narrow
+        a.neon_xtn(VTMP6, VTMP6, 2)
+        self._vconst(VTMP7, struct.pack("<4I", 0x80000000, 0x80000000, 0, 0))
+        a.neon_bsl(VTMP6, VTMP, VTMP7)
+        a.neon_mov(dstv, VTMP6)
+
+    def _emit_f2i_scalar(self, ins, dst_gpr, sf):
+        a = self.asm
+        m = ins.mnem
+        dbl = m in ("cvtsd2si", "cvttsd2si")
+        trunc = m.startswith("cvtt")
+        srcv = self._sse_src(ins, ins.ops[1], 8 if dbl else 4)
+        lbl_bad, lbl_done = self._skip_lbl(), self._skip_lbl()
+        a.fcmp_s(srcv, srcv, dbl)
+        a.bcond("vs", lbl_bad)                   # NaN / unordered -> indefinite
+        if sf:
+            if trunc:
+                (a.fcvtzs_x_d if dbl else a.fcvtzs_x_s)(T0, srcv)
+            else:
+                (a.fcvtns_x_d if dbl else a.fcvtns_x_s)(T0, srcv)
+            # negative overflow already saturates to INT64_MIN (the x86 indefinite)
+            if dbl:
+                bits = struct.unpack("<Q", struct.pack("<d", 9223372036854775808.0))[0]
+                a.li(T1, bits)
+                a.fmov_d_from_x(VTMP2, T1)
+            else:
+                bits = struct.unpack("<I", struct.pack("<f", 9223372036854775808.0))[0]
+                a.li(T1, bits)
+                a.fmov_s_from_w(VTMP2, T1)
+            a.fcmp_s(srcv, VTMP2, dbl)
+            a.bcond("ge", lbl_bad)              # x >= 2^63 -> indefinite
+            a.b(lbl_done)
+            a.label(lbl_bad)
+            a.li(T0, 1 << 63)
+            a.label(lbl_done)
+            a.mov(dst_gpr, T0, sf=1)
+            return
+        if trunc:
+            (a.fcvtzs_x_d if dbl else a.fcvtzs_x_s)(T0, srcv)
+        else:
+            (a.fcvtns_x_d if dbl else a.fcvtns_x_s)(T0, srcv)
+        a.li(T1, (1 << 64) - 0x80000000)
+        a.cmp_r(T0, T1)
+        a.bcond("lt", lbl_bad)                   # < -2^31
+        a.li(T1, 0x7FFFFFFF)
+        a.cmp_r(T0, T1)
+        a.bcond("gt", lbl_bad)                   # > 2^31 - 1
+        a.b(lbl_done)
+        a.label(lbl_bad)
+        a.movz(T0, 0x8000, 1, sf=0)              # 0x80000000 (integer indefinite)
+        a.label(lbl_done)
+        a.mov(dst_gpr, T0, sf=0)                 # 32-bit write zero-extends
+
+    def _emit_cvt(self, ins, dstv):
+        a = self.asm
+        m = ins.mnem
+        src = ins.ops[1]
+        if m == "cvtps2pd":
+            srcv = self._sse_src(ins, src, 8)
+            a.neon_fcvtl(VTMP2, srcv, True)      # single -> double, low 2 lanes
+            a.neon_mov(dstv, VTMP2)
+        elif m == "cvtpd2ps":
+            srcv = self._sse_src(ins, src, 16)
+            a.neon_fcvtn(dstv, srcv, True)
+        elif m == "cvtdq2pd":
+            srcv = self._sse_src(ins, src, 8)
+            a.neon_sshll(VTMP2, srcv, "2d", 0)
+            a.neon_scvtf(VTMP2, VTMP2, True)
+            a.neon_mov(dstv, VTMP2)
+        elif m == "cvtdq2ps":
+            srcv = self._sse_src(ins, src, 16)
+            a.neon_scvtf(dstv, srcv, False)
+        elif m == "cvtps2dq":
+            self._emit_f2i_vec(ins, dstv, src, True)
+        elif m == "cvttps2dq":
+            self._emit_f2i_vec(ins, dstv, src, False)
+        elif m == "cvtpd2dq":
+            self._emit_f2i_pd(ins, dstv, src, True)
+        elif m == "cvttpd2dq":
+            self._emit_f2i_pd(ins, dstv, src, False)
+        elif m == "cvtss2sd":
+            srcv = self._sse_src(ins, src, 4)
+            a.fcvt_d_s(VTMP2, srcv)
+            a.ins_elem(dstv, VTMP2, size=8)
+        elif m == "cvtsd2ss":
+            srcv = self._sse_src(ins, src, 8)
+            a.fcvt_s_d(VTMP2, srcv)
+            a.ins_elem(dstv, VTMP2, size=4)
+        elif m in ("cvtsi2ss", "cvtsi2sd"):
+            dbl = m == "cvtsi2sd"
+            size = self._op_size(src)
+            if size not in (4, 8):
+                raise UnhandledInsn(ins, f"{m} source size {size}")
+            self._load(ins, src, T0)
+            if dbl:
+                (a.scvtf_d_x if size == 8 else a.scvtf_d_w)(VTMP2, T0)
+            else:
+                (a.scvtf_s_x if size == 8 else a.scvtf_s_w)(VTMP2, T0)
+            a.ins_elem(dstv, VTMP2, size=8 if dbl else 4)
+        else:
+            raise UnhandledInsn(ins, f"cvt {m}")
+
+    def _emit_round(self, ins, dstv, src, imm, packed, dbl):
+        a = self.asm
+        mode = imm & 3
+        if imm & 4:
+            mode = 0                    # MXCSR.RC assumed round-to-nearest-even
+        size = 16 if packed else (8 if dbl else 4)
+        srcv = self._sse_src(ins, src, size)
+        vfn = {0: "neon_frintn", 1: "neon_frintm", 2: "neon_frintp", 3: "neon_frintz"}[mode]
+        if packed:
+            getattr(a, vfn)(dstv, srcv, dbl)
+        else:
+            sfn = {0: "frintn_s", 1: "frintm_s", 2: "frintp_s", 3: "frintz_s"}[mode]
+            getattr(a, sfn)(VTMP2, srcv, dbl)
+            a.ins_elem(dstv, VTMP2, size=size)
+
+    def _emit_extract(self, ins):
+        a = self.asm
+        m = ins.mnem
+        dst, srcv_op = ins.ops[0], ins.ops[1]
+        srcv = XMM_BASE + srcv_op[1]
+        if m == "pextrb":
+            lane, size = ins.ops[2][1] & 15, 1
+        elif m == "pextrw":
+            lane, size = ins.ops[2][1] & 7, 2
+        elif m == "pextrd" and self._op_size(dst) == 8:
+            lane, size = ins.ops[2][1] & 1, 8       # REX.W form: pextrq
+        elif m in ("pextrd", "extractps"):
+            lane, size = ins.ops[2][1] & 3, 4
+        else:
+            lane, size = ins.ops[2][1] & 1, 8
+        if size == 8:
+            a.neon_umov(T0, srcv, 8, lane, x=True)
+        else:
+            a.neon_umov(T0, srcv, size, lane)
+        if dst[0] == "r":
+            g = GMAP[dst[1]]
+            a.mov(g, T0, sf=1 if self._op_size(dst) == 8 else 0)
+        else:
+            self._store(ins, dst, T0)
+
+    def _emit_insert(self, ins):
+        a = self.asm
+        m = ins.mnem
+        dstv = XMM_BASE + ins.ops[0][1]
+        src, imm = ins.ops[1], ins.ops[2][1]
+        if m == "pinsrb":
+            size, lane = 1, imm & 15
+        elif m == "pinsrw":
+            size, lane = 2, imm & 7
+        elif m == "pinsrd" and self._op_size(src) == 8:
+            size, lane = 8, imm & 1                 # REX.W form: pinsrq
+        elif m == "pinsrd":
+            size, lane = 4, imm & 3
+        else:
+            size, lane = 8, imm & 1
+        self._load(ins, src, T0)
+        a.neon_ins_gpr(dstv, T0, size, lane)
+
+    def _emit_insertps(self, ins, dstv):
+        # imm8[7:6] = source lane, imm8[5:4] = destination lane, imm8[3:0] = zero mask;
+        # zeroed lanes win over the inserted lane.
+        a = self.asm
+        src, imm = ins.ops[1], ins.ops[2][1]
+        src_lane = (imm >> 6) & 3
+        dst_lane = (imm >> 4) & 3
+        zmask = imm & 0xF
+        a.neon_mov(VTMP2, dstv)
+        if src[0] == "v":
+            a.neon_umov(T0, XMM_BASE + src[1], 4, src_lane)
+        else:
+            self._load(ins, src, T0)
+        a.neon_ins_gpr(VTMP2, T0, 4, dst_lane)
+        if zmask:
+            keep = bytearray()
+            for lane in range(4):
+                keep += b"\x00" * 4 if (zmask >> lane) & 1 else b"\xff" * 4
+            self._vconst(VTMP3, bytes(keep))
+            a.neon_and(VTMP2, VTMP2, VTMP3)
+        a.neon_mov(dstv, VTMP2)
+
+    def _emit_movmsk(self, ins, dst_gpr):
+        a = self.asm
+        m = ins.mnem
+        srcv = XMM_BASE + ins.ops[1][1]
+        if m == "movmskps":
+            a.neon_sshr(VTMP, srcv, 31, "4s")
+            self._vconst(VTMP2, struct.pack("<4I", 1, 2, 4, 8))
+            a.neon_and(VTMP, VTMP, VTMP2)
+            a.neon_addv(VTMP3, VTMP, "4s")
+            a.neon_umov(T0, VTMP3, 4, 0)
+        elif m == "movmskpd":
+            a.neon_sshr(VTMP, srcv, 63, "2d")
+            self._vconst(VTMP2, struct.pack("<4I", 1, 0, 2, 0))
+            a.neon_and(VTMP, VTMP, VTMP2)
+            a.neon_addv(VTMP3, VTMP, "4s")
+            a.neon_umov(T0, VTMP3, 4, 0)
+        else:  # pmovmskb
+            a.neon_sshr(VTMP, srcv, 7, "16b")
+            self._vconst(VTMP2, bytes([1, 2, 4, 8, 16, 32, 64, 128] * 2))
+            a.neon_and(VTMP, VTMP, VTMP2)
+            a.neon_addv(VTMP3, VTMP, "16b", q=False)
+            a.ext(VTMP4, VTMP, VTMP, 8)
+            a.neon_addv(VTMP5, VTMP4, "16b", q=False)
+            a.neon_umov(T0, VTMP3, 1, 0)
+            a.neon_umov(T1, VTMP5, 1, 0)
+            a.orr_r(T0, T0, T1, sf=0, shift=0, imm6=8)
+        a.mov(dst_gpr, T0, sf=0)
+
+    def _emit_pack(self, ins, dstv, src):
+        a = self.asm
+        method, ssize = {"packsswb": ("neon_sqxtn", 0), "packssdw": ("neon_sqxtn", 1),
+                          "packuswb": ("neon_sqxtun", 0), "packusdw": ("neon_sqxtun", 1)}[ins.mnem]
+        srcv = self._sse_src(ins, src, 16)
+        a.neon_mov(VTMP, srcv)
+        a.neon_mov(VTMP2, dstv)
+        getattr(a, method)(dstv, VTMP2, ssize, False)
+        getattr(a, method)(dstv, VTMP, ssize, True)
+
+    def _emit_pmulhw(self, ins, dstv, src, signed):
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        mul = a.neon_smull if signed else a.neon_umull
+        mul(VTMP2, dstv, srcv, "4h", False)
+        mul(VTMP3, dstv, srcv, "4h", True)
+        a.neon_shrn(dstv, VTMP2, "4h", 16, False)
+        a.neon_shrn(dstv, VTMP3, "4h", 16, True)
+
+    def _emit_pmuludq(self, ins, dstv, src, signed):
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        a.neon_uzp1(VTMP2, dstv, dstv, "4s")
+        a.neon_uzp1(VTMP3, srcv, srcv, "4s")
+        (a.neon_smull if signed else a.neon_umull)(VTMP2, VTMP2, VTMP3, "2s", False)
+        a.neon_mov(dstv, VTMP2)
+
+    def _emit_pmaddwd(self, ins, dstv, src):
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        a.neon_smull(VTMP2, dstv, srcv, "4h", False)
+        a.neon_smull(VTMP3, dstv, srcv, "4h", True)
+        a.neon_addp(dstv, VTMP2, VTMP3, "4s")
+
+    def _emit_pmulhrsw(self, ins, dstv, src):
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        a.neon_smull(VTMP2, dstv, srcv, "4h", False)
+        a.neon_smull(VTMP3, dstv, srcv, "4h", True)
+        self._vconst(VTMP4, struct.pack("<4I", 0x4000, 0x4000, 0x4000, 0x4000))
+        a.neon_add(VTMP2, VTMP2, VTMP4, "4s")
+        a.neon_add(VTMP3, VTMP3, VTMP4, "4s")
+        a.neon_sshr(VTMP2, VTMP2, 15, "4s")
+        a.neon_sshr(VTMP3, VTMP3, 15, "4s")
+        a.neon_xtn(dstv, VTMP2, 1, False)
+        a.neon_xtn(dstv, VTMP3, 1, True)
+
+    def _emit_pmaddubsw(self, ins, dstv, src):
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        a.neon_sshll(VTMP2, dstv, "8h", 0, False, True)    # unsigned dst bytes
+        a.neon_sshll(VTMP3, srcv, "8h", 0, False, False)   # signed src bytes
+        a.neon_mul(VTMP2, VTMP2, VTMP3, "8h")
+        a.neon_sshll(VTMP4, dstv, "8h", 0, True, True)
+        a.neon_sshll(VTMP5, srcv, "8h", 0, True, False)
+        a.neon_mul(VTMP4, VTMP4, VTMP5, "8h")
+        a.neon_uzp1(VTMP3, VTMP2, VTMP2, "8h")
+        a.neon_uzp2(VTMP5, VTMP2, VTMP2, "8h")
+        a.neon_sqadd(VTMP3, VTMP3, VTMP5, "8h")
+        a.neon_uzp1(VTMP5, VTMP4, VTMP4, "8h")
+        a.neon_uzp2(VTMP6, VTMP4, VTMP4, "8h")
+        a.neon_sqadd(VTMP5, VTMP5, VTMP6, "8h")
+        a.movi_zero(dstv)
+        a.ins_elem(dstv, VTMP3, size=8, dst_lane=0)
+        a.ins_elem(dstv, VTMP5, size=8, dst_lane=1)
+
+    def _emit_psadbw(self, ins, dstv, src):
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        a.neon_uabd(VTMP, dstv, srcv, "16b")
+        a.neon_uaddlp(VTMP, VTMP, "16b")
+        a.neon_uaddlp(VTMP, VTMP, "8h")
+        a.neon_uaddlp(VTMP, VTMP, "4s")
+        a.neon_mov(dstv, VTMP)
+
+    def _emit_phaddsub(self, ins, dstv, src):
+        a = self.asm
+        m = ins.mnem
+        srcv = self._sse_src(ins, src, 16)
+        if m == "phaddw":
+            a.neon_addp(dstv, dstv, srcv, "8h")
+        elif m == "phaddd":
+            a.neon_addp(dstv, dstv, srcv, "4s")
+        else:
+            shape = "4s" if m in ("phsubd",) else "8h"
+            a.neon_uzp1(VTMP2, dstv, srcv, shape)
+            a.neon_uzp2(VTMP3, dstv, srcv, shape)
+            if m == "phsubw":
+                a.neon_sub(dstv, VTMP2, VTMP3, shape)
+            elif m == "phsubd":
+                a.neon_sub(dstv, VTMP2, VTMP3, shape)
+            elif m == "phaddsw":
+                a.neon_sqadd(dstv, VTMP2, VTMP3, shape)
+            else:
+                a.neon_sqsub(dstv, VTMP2, VTMP3, shape)
+
+    def _emit_psign(self, ins, dstv, src, shape):
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        a.movi_zero(VTMP2)
+        a.neon_cmgt(VTMP3, VTMP2, srcv, shape)      # 0 > src: src is negative
+        a.neon_sub(VTMP4, VTMP2, dstv, shape)
+        a.neon_bsl(VTMP3, VTMP4, dstv)              # mask ? -dst : dst
+        a.neon_cmeq0(VTMP4, srcv, shape)
+        a.neon_bsl(VTMP4, VTMP2, VTMP3)             # zero ? 0 : signed
+        a.neon_mov(dstv, VTMP4)
+
+    def _emit_pshufb(self, ins, dstv, src):
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        a.neon_mov(VTMP3, srcv)            # keep src when a memory load used VTMP
+        a.movi_b(VTMP2, 0x0F)
+        a.neon_and(VTMP, VTMP3, VTMP2)
+        a.neon_ushr(VTMP2, VTMP3, 7, "16b")
+        a.neon_shl(VTMP2, VTMP2, 4, "16b")
+        a.neon_orr(VTMP, VTMP, VTMP2)
+        a.tbl(VTMP4, dstv, VTMP)
+        a.neon_mov(dstv, VTMP4)
+
+    def _emit_palignr(self, ins, dstv, src, imm):
+        a = self.asm
+        imm &= 0xFF
+        if imm >= 32:
+            a.movi_zero(dstv)
+            return
+        if imm == 0:
+            if src[0] == "v":
+                a.neon_mov(dstv, XMM_BASE + src[1])
+            else:
+                self._mem_addr(src[1], ADDR_T)
+                a.ldr_v(dstv, ADDR_T, 0, size=16)
+            return
+        srcv = self._sse_src(ins, src, 16)
+        if imm >= 16:
+            a.movi_zero(VTMP2)
+            a.ext(dstv, dstv, VTMP2, imm - 16)
+        else:
+            a.ext(dstv, srcv, dstv, imm)
+
+    def _emit_pmovx(self, ins, dstv, src, signed):
+        a = self.asm
+        m = ins.mnem
+        suffix = m.replace("pmovsx", "").replace("pmovzx", "")
+        srcv = self._sse_src(ins, src, {"bw": 8, "bd": 4, "bq": 2, "wd": 8, "wq": 4, "dq": 8}[suffix])
+        chain = {"bw": ["8h"], "bd": ["8h", "4s"], "bq": ["8h", "4s", "2d"],
+                 "wd": ["4s"], "wq": ["4s", "2d"], "dq": ["2d"]}[suffix]
+        cur = srcv
+        for i, dshape in enumerate(chain):
+            out = dstv if i == len(chain) - 1 else VTMP2
+            a.neon_sshll(out, cur, dshape, 0, False, not signed)
+            cur = out
+
+    def _emit_blend_imm(self, ins, dstv, src, imm, unit):
+        a = self.asm
+        n = 16 // unit
+        imm &= (1 << n) - 1
+        if imm == 0:
+            return
+        srcv = self._sse_src(ins, src, 16)
+        if imm == (1 << n) - 1:
+            a.neon_mov(dstv, srcv)
+            return
+        mask = bytearray()
+        for lane in range(n):
+            mask += b"\xff" * unit if (imm >> lane) & 1 else b"\x00" * unit
+        self._sse_blend_mask(dstv, dstv, srcv, bytes(mask))
+
+    def _emit_blendv(self, ins, dstv, src, unit):
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        a.neon_mov(VTMP2, XMM_BASE)                 # implicit xmm0 mask
+        if unit == 1:
+            a.neon_sshr(VTMP2, VTMP2, 7, "16b")
+        elif unit == 4:
+            a.neon_sshr(VTMP2, VTMP2, 31, "4s")
+        else:
+            a.neon_sshr(VTMP2, VTMP2, 63, "2d")
+        a.neon_bsl(VTMP2, srcv, dstv)
+        a.neon_mov(dstv, VTMP2)
+
+    def _emit_pshuf_lh(self, ins, dstv, imm, high):
+        a = self.asm
+        srcv = self._sse_src(ins, ins.ops[1], 16)
+        idx = bytearray()
+        if high:
+            idx += bytes(range(8))
+            for w in range(4):
+                base = 8 + 2 * ((imm >> (2 * w)) & 3)
+                idx += bytes((base, base + 1))
+        else:
+            for w in range(4):
+                base = 2 * ((imm >> (2 * w)) & 3)
+                idx += bytes((base, base + 1))
+            idx += bytes(range(8, 16))
+        self._vconst(VTMP7, bytes(idx))
+        a.tbl(VTMP4, srcv, VTMP7)
+        a.neon_mov(dstv, VTMP4)
+
+    def _emit_shufp(self, ins, dstv, src, imm, dbl):
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        if not dbl:
+            idxa, idxb = bytearray(), bytearray()
+            for i in range(4):
+                sel = (imm >> (2 * i)) & 3
+                if i < 2:
+                    idxa += bytes(4 * sel + k for k in range(4))
+                    idxb += b"\x00" * 4
+                else:
+                    idxa += b"\x00" * 4
+                    idxb += bytes(4 * sel + k for k in range(4))
+        else:
+            sel0, sel1 = imm & 1, (imm >> 1) & 1
+            idxa = bytearray(bytes(8 * sel0 + k for k in range(8)) + b"\x00" * 8)
+            idxb = bytearray(b"\x00" * 8 + bytes(8 * sel1 + k for k in range(8)))
+        self._vconst(VTMP7, bytes(idxa))
+        a.tbl(VTMP4, dstv, VTMP7)
+        self._vconst(VTMP7, bytes(idxb))
+        a.tbl(VTMP5, srcv, VTMP7)
+        self._sse_blend_mask(VTMP4, VTMP4, VTMP5, b"\x00" * 8 + b"\xff" * 8)
+        a.neon_mov(dstv, VTMP4)
+
+    def _emit_sse_varshift(self, ins, dstv, src):
+        a = self.asm
+        kind, shape = SSE_SHIFT_INFO[ins.mnem]
+        width = NEON_ESIZE[shape]
+        if src[0] == "m":
+            self._mem_addr(src[1], ADDR_T)
+            a.ldr(T0, ADDR_T, 0, size=8)
+        else:
+            a.neon_umov(T0, XMM_BASE + src[1], 8, 0, x=True)
+        a.li(T1, width)
+        a.cmp_r(T0, T1)
+        a.csel(T0, T1, T0, "hi")           # clamp count to the element width
+        if kind != "shl":
+            a.sub_r(T0, 31, T0, sf=0)      # NEON shifts right for negative counts
+        a.neon_dup_gpr(VTMP, T0, {"8h": 2, "4s": 4, "2d": 8}[shape])
+        if kind == "sshr":
+            a.neon_sshl(dstv, dstv, VTMP, shape)   # arithmetic shift right by count
+        else:
+            a.neon_ushl(dstv, dstv, VTMP, shape)   # left by count, logical right by -count
+
+    def _emit_haddsub(self, ins, dstv, src, dbl):
+        a = self.asm
+        sub = ins.mnem.startswith("hsub")
+        srcv = self._sse_src(ins, src, 16)
+        shape = "2d" if dbl else "4s"
+        a.neon_uzp1(VTMP2, dstv, srcv, shape)
+        a.neon_uzp2(VTMP3, dstv, srcv, shape)
+        (a.fsub_v if sub else a.fadd_v)(VTMP2, VTMP2, VTMP3, dbl)
+        if dbl:
+            a.neon_mov(dstv, VTMP2)
+        else:
+            idx = bytearray()
+            for lane in (0, 2, 1, 3):
+                idx += bytes(4 * lane + k for k in range(4))
+            self._vconst(VTMP7, bytes(idx))
+            a.tbl(dstv, VTMP2, VTMP7)
+
+    def _emit_addsub(self, ins, dstv, src, dbl):
+        a = self.asm
+        srcv = self._sse_src(ins, src, 16)
+        a.fsub_v(VTMP2, dstv, srcv, dbl)
+        a.fadd_v(dstv, dstv, srcv, dbl)
+        mask = b"\xff" * 8 + b"\x00" * 8 if dbl else b"\xff" * 4 + b"\x00" * 4 + b"\xff" * 4 + b"\x00" * 4
+        self._vconst(VTMP, mask)
+        a.neon_bsl(VTMP, VTMP2, dstv)      # mask ? (dst - src) : (dst + src)
+        a.neon_mov(dstv, VTMP)
+
     def _emit_simd(self, ins):
         a = self.asm
         m, ops = ins.mnem, ins.ops
@@ -2672,8 +4004,60 @@ class FunctionTranslator:
                  "movss", "movsd", "movd", "movq"):
             self._emit_sse_move(ins)
             return
-        dst, src = ops[0], ops[1]
+        if m in ("pextrb", "pextrw", "pextrd", "pextrq", "extractps"):
+            self._emit_extract(ins)
+            return
+        if m in ("pinsrb", "pinsrw", "pinsrd", "pinsrq"):
+            self._emit_insert(ins)
+            return
+        if m in ("movmskps", "movmskpd", "pmovmskb"):
+            self._emit_movmsk(ins, GMAP[ops[0][1]])
+            return
+        if m in ("cvttss2si", "cvttsd2si", "cvtss2si", "cvtsd2si"):
+            self._emit_f2i_scalar(ins, GMAP[ops[0][1]], 1 if self._op_size(ops[0]) == 8 else 0)
+            return
+        if m in ("movntps", "movntpd", "movntdq"):
+            if ops[0][0] != "m":
+                raise UnhandledInsn(ins, f"{m} to register")
+            self._mem_addr(ops[0][1], ADDR_T)
+            a.str_v(XMM_BASE + ops[1][1], ADDR_T, 0, size=16)
+            return
+        if m in ("movlps", "movlpd", "movhps", "movhpd"):
+            self._emit_half_move(ins)
+            return
+        dst = ops[0]
+        if dst[0] != "v":
+            raise UnhandledInsn(ins, f"simd {m} dst {dst}")
         dstv = XMM_BASE + dst[1]
+        src = ops[1]
+        if m == "movhlps":
+            a.ins_elem(dstv, XMM_BASE + src[1], size=8, dst_lane=0, src_lane=1)
+            return
+        if m == "movlhps":
+            a.ins_elem(dstv, XMM_BASE + src[1], size=8, dst_lane=1, src_lane=0)
+            return
+        if m == "movddup":
+            if src[0] == "v":
+                a.neon_dup_elem(dstv, XMM_BASE + src[1], 8, 0)
+            else:
+                self._mem_addr(src[1], ADDR_T)
+                a.ldr_v(VTMP, ADDR_T, 0, size=8)
+                a.neon_dup_elem(dstv, VTMP, 8, 0)
+            return
+        if m in ("movsldup", "movshdup"):
+            srcv = self._sse_src(ins, src, 16)
+            (a.neon_trn1 if m == "movsldup" else a.neon_trn2)(dstv, srcv, srcv, "4s")
+            return
+        if m == "movntdqa":
+            if src[0] != "m":
+                raise UnhandledInsn(ins, "movntdqa register source")
+            self._mem_addr(src[1], ADDR_T)
+            a.ldr_v(dstv, ADDR_T, 0, size=16)
+            return
+        if m == "lddqu":
+            srcv = self._sse_src(ins, src, 16)
+            a.neon_mov(dstv, srcv)
+            return
         if m in SSE_LOGIC:
             srcv = self._sse_src(ins, src, 16)
             kind = SSE_LOGIC[m]
@@ -2686,26 +4070,137 @@ class FunctionTranslator:
             else:
                 a.neon_eor(dstv, dstv, srcv)
             return
+        if m in ("pabsb", "pabsw", "pabsd"):
+            srcv = self._sse_src(ins, src, 16)
+            a.neon_abs(dstv, srcv, {"pabsb": "16b", "pabsw": "8h", "pabsd": "4s"}[m])
+            return
         if m in SSE_PACKED:
             method, shape = SSE_PACKED[m]
             srcv = self._sse_src(ins, src, 16)
             getattr(a, method)(dstv, dstv, srcv, shape)
             return
-        if m in SSE_SHIFT_INFO or m in ("psrldq", "pslldq"):
+        if m in SSE_SHIFT_INFO:
+            if ops[1][0] == "i":
+                self._emit_sse_shift(ins, dstv, ops)
+            else:
+                self._emit_sse_varshift(ins, dstv, src)
+            return
+        if m in ("psrldq", "pslldq"):
             self._emit_sse_shift(ins, dstv, ops)
             return
         if m == "pshufd":
             self._emit_pshufd(ins, dstv, src, ops[2][1] & 0xFF)
+            return
+        if m in ("pshuflw", "pshufhw"):
+            self._emit_pshuf_lh(ins, dstv, ops[2][1] & 0xFF, m == "pshufhw")
+            return
+        if m == "pshufb":
+            self._emit_pshufb(ins, dstv, src)
+            return
+        if m == "palignr":
+            self._emit_palignr(ins, dstv, src, ops[2][1])
+            return
+        if m in ("shufps", "shufpd"):
+            self._emit_shufp(ins, dstv, src, ops[2][1] & 0xFF, m == "shufpd")
+            return
+        if m in ("blendps", "blendpd", "pblendw"):
+            self._emit_blend_imm(ins, dstv, src, ops[2][1], {"blendps": 4, "blendpd": 8, "pblendw": 2}[m])
+            return
+        if m in ("blendvps", "blendvpd", "pblendvb"):
+            self._emit_blendv(ins, dstv, src, {"blendvps": 4, "blendvpd": 8, "pblendvb": 1}[m])
+            return
+        if m == "insertps":
+            self._emit_insertps(ins, dstv)
+            return
+        if m == "ptest":
+            self._emit_ptest(ins, dstv, src)
+            return
+        if m in ("comiss", "ucomiss", "comisd", "ucomisd"):
+            self._emit_simd_cc(ins, dstv, src)
+            return
+        if m in ("cmpps", "cmppd", "cmpss", "cmpsd"):
+            self._emit_fp_cmp(ins, dstv, src)
+            return
+        if m in ("minps", "minpd", "minss", "minsd", "maxps", "maxpd", "maxss", "maxsd"):
+            self._emit_fp_minmax(ins, dstv, src)
+            return
+        if m[:2] in ("cv",) and "2" in m:
+            self._emit_cvt(ins, dstv)
+            return
+        if m.startswith("round"):
+            self._emit_round(ins, dstv, src, ops[2][1], m[-2:] in ("ps", "pd"), m[-1] == "d")
+            return
+        if m in ("addsubps", "addsubpd"):
+            self._emit_addsub(ins, dstv, src, m == "addsubpd")
+            return
+        if m in ("haddps", "haddpd", "hsubps", "hsubpd"):
+            self._emit_haddsub(ins, dstv, src, m.endswith("pd"))
+            return
+        if m in SSE_UNPACK:
+            method, shape = SSE_UNPACK[m]
+            srcv = self._sse_src(ins, src, 16)
+            getattr(a, method)(dstv, dstv, srcv, shape)
+            return
+        if m in ("packsswb", "packssdw", "packuswb", "packusdw"):
+            self._emit_pack(ins, dstv, src)
+            return
+        if m in ("pmulhw", "pmulhuw"):
+            self._emit_pmulhw(ins, dstv, src, m == "pmulhw")
+            return
+        if m in ("pmuludq", "pmuldq"):
+            self._emit_pmuludq(ins, dstv, src, m == "pmuldq")
+            return
+        if m == "pmaddwd":
+            self._emit_pmaddwd(ins, dstv, src)
+            return
+        if m == "pmulhrsw":
+            self._emit_pmulhrsw(ins, dstv, src)
+            return
+        if m == "pmaddubsw":
+            self._emit_pmaddubsw(ins, dstv, src)
+            return
+        if m == "psadbw":
+            self._emit_psadbw(ins, dstv, src)
+            return
+        if m in ("phaddw", "phaddd", "phaddsw", "phsubw", "phsubd", "phsubsw"):
+            self._emit_phaddsub(ins, dstv, src)
+            return
+        if m in ("psignb", "psignw", "psignd"):
+            self._emit_psign(ins, dstv, src, {"psignb": "16b", "psignw": "8h", "psignd": "4s"}[m])
+            return
+        if m.startswith("pmovsx") or m.startswith("pmovzx"):
+            self._emit_pmovx(ins, dstv, src, m.startswith("pmovsx"))
             return
         if m[:-2] in SSE_FP_STEMS:
             self._emit_sse_float(ins, dstv, src)
             return
         raise UnhandledInsn(ins, f"simd {m}")
 
+    def _emit_popcnt(self, ins):
+        a = self.asm
+        dst, src = ins.ops
+        if dst[0] != "r":
+            raise UnhandledInsn(ins, "popcnt to memory")
+        self._load(ins, src, T0)
+        a.fmov_d_from_x(VTMP, T0)
+        a.neon_cnt(VTMP, VTMP)
+        a.neon_addv(VTMP2, VTMP, "16b")
+        a.neon_umov(T0, VTMP2, 1, 0)
+        # POPCNT sets ZF from the result and clears CF, PF, AF, OF, SF.
+        a.tst_r(T0, T0, sf=0)              # arm Z = (T0 == 0), C = V = N = 0
+        a.cset(T1, "eq", sf=0)
+        a.lsl(T1, T1, 6, sf=0)
+        a.stur(T1, CTX_REG, CTX_EFLAGS, size=4)
+        a.li(T1, 1)                        # odd parity: PF = 0 for ctx.res readers
+        a.stur(T1, CTX_REG, CTX_RES, size=8)
+        a.mov(GMAP[dst[1]], T0, sf=1 if self._op_size(dst) == 8 else 0)
+
     def _emit_one(self, ins):
         k, m = ins.kind, ins.mnem
         if k == "simd":
             self._emit_simd(ins)
+        elif m == "popcnt" and k == "alu":
+            self._emit_popcnt(ins)
         elif k == "mov":
             self._emit_mov(ins)
         elif k == "lea":
@@ -2991,9 +4486,13 @@ def build_test_elf(code, guest_va, rw_base=0x700000, rx_base=0x400000):
         a.labels[name] = pos
     for f in tr.asm.fixups:
         a.fixups.append(f)
-    tbl_va = rx_base + 0x1000 + a.tell() + rt_len
-    emit_rt(a, tbl_va)
-    assert a.tell() == tr.asm.tell() + rt_len
+    end = 0x1000 + a.tell() + rt_len
+    rt_va = rx_base + ((end + 15) & ~15)
+    emit_rt(a, rt_va)
+    while 0x1000 + a.tell() < rt_va - rx_base:
+        a.emit(0)
+    tbl_va = rx_base + 0x1000 + a.tell()
+    assert a.tell() == tr.asm.tell() + rt_len + (tbl_va - rt_va)
     a.label("pc_table")
     for gva in sorted(tr.leaders):
         a.words += [0, 0, 0, 0]
@@ -3055,6 +4554,17 @@ def build_test_kernel(code, guest_va, rw_base=KERNEL_RW, rx_base=KERNEL_BASE):
 
     def stub_bytes(entry_va):
         s = Asm()
+        # QEMU starts the kernel with FP/SIMD trapped (CPACR_EL1.FPEN = 0) and with strict
+        # alignment (SCTLR_EL1.A = 1): enable the FP/SIMD unit and allow the unaligned
+        # loads/stores the translator emits, as an OS does.
+        s.li(GTMP, 0x300000)
+        s.msr_cpacr_el1(GTMP)
+        s.li(GTMP, 0)
+        s.mrs_sctlr_el1(GTMP)
+        s.movn(T0, 2)
+        s.and_r(GTMP, GTMP, T0)
+        s.msr_sctlr_el1(GTMP)
+        s.isb()
         s.li(CTX_REG, rw_base)
         s.li(GMAP[4], rw_base + 0x8000)
         s.str(31, GMAP[4], 0)              # guest stack top: sentinel ret -> pc 0
@@ -3070,8 +4580,15 @@ def build_test_kernel(code, guest_va, rw_base=KERNEL_RW, rx_base=KERNEL_BASE):
     for name, pos in tr.asm.labels.items():
         a.labels[name] = pos
     a.fixups += tr.asm.fixups
-    tbl_va = rx_base + stub_len + a.tell() + rt_len
-    emit_rt(a, tbl_va, bare_metal=True, ctx_va=rw_base)
+    # the dispatch table holds 64-bit guest/host pairs: align it to 16 bytes (SCTLR.A or not,
+    # an 8-byte LDR from a 4-mod-8 address takes an alignment fault)
+    end = stub_len + a.tell() + rt_len
+    rt_va = rx_base + ((end + 15) & ~15)
+    emit_rt(a, rt_va, bare_metal=True, ctx_va=rw_base)
+    while stub_len + a.tell() < rt_va - rx_base:
+        a.emit(0)
+    tbl_va = rx_base + stub_len + a.tell()
+    assert tbl_va == rt_va
     a.label("pc_table")
     for gva in sorted(tr.leaders):
         a.words += [0, 0, 0, 0]
